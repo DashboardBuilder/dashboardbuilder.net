@@ -328,6 +328,7 @@
 		if (!d.loggedIn) { showLogin(); return; }
 		mountShell();
 		route();
+		if (d.promo) setTimeout(() => showPromo(d.promo), 600);
 	}
 
 	// ============================================================== login
@@ -445,6 +446,7 @@
 		store.set('aside', store.get('aside') === 'off' ? 'on' : 'off');
 		paintShell();
 		onWinResize();
+		setTimeout(onWinResize, 400);   // charts re-fit once the panel has finished sliding
 	}
 
 	function paintShell() {
@@ -462,7 +464,7 @@
 	function paintAsideToggle() {
 		const off = store.get('aside') === 'off';
 		$$('[data-act="aside"]').forEach((at) => {
-			at.innerHTML = ic(off ? 'left_panel_open' : 'left_panel_close', 'i-sm');
+			at.innerHTML = `${ic(off ? 'menu' : 'close', 'i-sm')}<span class="x-aside-menu-l">${off ? tx('MENU', 'Menu') : tx('CLOSE', 'Close')}</span>`;
 			const lbl = strip(off ? t('SHOW_PANEL', 'Show Panel') : t('HIDE_PANEL', 'Hide Panel'));
 			at.title = lbl;
 			at.setAttribute('aria-label', lbl);
@@ -516,6 +518,47 @@
 		return !!(p.status && (p.status.connected || ['excel', 'pdf', 'cloud', 'json'].includes(p.status.kind)));
 	}
 
+
+	// ============================================== free edition and support messages (8.3)
+	function promoSeen(kind) { api('promo_seen', { body: { kind } }).catch(() => {}); }
+
+	/* "Start with $119": the lowest on-premises price from dashboardbuilder.net (nothing is shown if it cannot be read) */
+	async function promoPricing(box) {
+		try {
+			const r = await api('pricing');
+			const list = ((r.pricing || {}).onprem || []).map((e) => e.usd).filter((n) => n > 0);
+			if (!list.length) return;
+			const price = '$' + String(Math.min(...list));
+			box.innerHTML = `<div style="margin-top:10px;font-size:15px"><b>${esc(strip(t('FREE_START_WITH', 'Start with {p}')).replace('{p}', price))}</b></div>`;
+		} catch (e) {}
+	}
+
+	/* kind: d5, d10, d14, x10 (support ends in 10 days), xp (free support ended) */
+	function showPromo(p) {
+		const lic = S.boot.license;
+		const kind = typeof p === 'string' ? p : p.kind;
+		if (!kind || $('.x-modal-wrap')) return;
+		const date = (typeof p === 'object' && p.expiry) || lic.expiry;
+		const left = (typeof p === 'object' && p.left) || 0;
+		const T = {
+			d5: ['FREE_D5_TITLE', 'Getting the most from Dashboard Builder', 'FREE_D5_TEXT', 'You have been using the free edition for a few days. The paid editions add premium data sources and charts, more users, updates and priority support.'],
+			d10: ['FREE_D10_TITLE', 'Need more than the free edition?', 'FREE_D10_TEXT', 'A paid license gives you premium data sources and charts, priority support and charts without the Dashboard Builder logo. We email you the license key and the commercial file.'],
+			d14: ['FREE_D14_TITLE', 'Ready to upgrade?', 'FREE_D14_TEXT', 'You have used Dashboard Builder for two weeks. If it works for you, a paid license unlocks premium sources and charts, priority support and logo-free charts. The free edition keeps working either way.'],
+			x10: ['FREE_X10_TITLE', 'Support ends soon', 'FREE_X10_TEXT', 'Your support period ends in {d} days ({date}). Renew to keep priority support and updates.'],
+			xp: ['FREE_XP_TITLE', 'Free support has ended', 'FREE_XP_TEXT', 'Your free priority support ended on {date}. Dashboard Builder keeps working, free forever. A paid license adds priority support, updates, premium sources and charts, and logo-free charts.'],
+		}[kind];
+		if (!T) return;
+		const text = strip(t(T[2], T[3])).replace('{d}', String(left)).replace('{date}', date);
+		const free = lic.edition === 'FREE';
+		const m = modal({
+			size: 'sm', title: tx(T[0], T[1]), icon: ic(kind === 'x10' || kind === 'xp' ? 'event' : 'workspace_premium'),
+			body: `<p style="margin:0;color:var(--muted)">${esc(text)}</p><div data-price></div>`,
+			foot: `<button class="x-btn" data-close>${tx('CLOSE')}</button><a class="x-btn x-btn-primary" href="${esc(lic.upgrade)}" target="_blank" rel="noopener">${free ? tx('FREE_SEE_PRICING', 'See pricing') : tx('FREE_RENEW', 'Renew license')}</a>`,
+		});
+		if (free) promoPricing($('[data-price]', m.el));
+		if (p && typeof p === 'object') promoSeen(kind);
+	}
+
 	// ------------------------------------------------------------- menus
 	function openMainMenu(which, anchor) {
 		const st = S.state || {};
@@ -531,6 +574,8 @@
 				{ sep: true },
 				{ label: strip(t('AUTO_VISUALIZE')), icon: `<span style="color:#7c3aed">${ic('auto_awesome')}</span>`, onClick: () => go('/auto') },
 				{ sep: true },
+				{ label: strip(t('CLEAR_DATA')), icon: ic('backspace'), onClick: fileClearData },
+				{ sep: true },
 				{ label: strip(t('PRINT')), icon: ic('print'), onClick: () => go('/preview') },
 			]);
 		} else if (which === 'edit') {
@@ -541,6 +586,7 @@
 				{ label: strip(t('THEME')), icon: ic('palette'), onClick: () => go('/theme') },
 				{ sep: true },
 				{ label: strip(t('FILTERLABEL')), icon: ic('filter_alt'), check: !!S.filterOpen, onClick: toggleFilter },
+				{ label: strip(t('SCN_MENU')), icon: ic('tune'), check: !(S.canvas && S.canvas.scenario && S.canvas.scenario.enabled === false), onClick: toggleWhatif },
 				{ label: strip(t('ADD_PAGE')), icon: ic('add_box'), disabled: inPage, onClick: addPage },
 			]);
 		} else if (which === 'publish') {
@@ -582,7 +628,7 @@
 				{ label: strip(t('VALID_TILL')) + ': ' + lic.expiry, icon: ic('event'), static: true },
 				{ label: strip(t('VERSION')) + ': ' + S.boot.version, icon: ic('info'), static: true },
 				{ label: strip(t('LICENSE')) + ': ' + lic.edition, icon: ic('verified'), static: true },
-				{ label: strip(t('UPGRADE_LICENSE')), icon: ic('workspace_premium'), href: lic.upgrade, blink: lic.expired },
+				{ label: strip(t('UPGRADE_LICENSE')), icon: ic('workspace_premium'), ...((S.boot.cloud || lic.edition !== 'FREE') ? { href: lic.upgrade } : { onClick: () => showPromo(lic.expired ? 'xp' : 'd10') }), blink: lic.expired },
 			], { align: 'end', width: 250 });
 		} else if (which === 'user') {
 			const u = S.boot.user;
@@ -737,10 +783,9 @@
 				<button class="x-tool" data-t="theme" title="${tx('THEME')}">${ic('palette')}<span class="x-tool-label">${tx('THEME')}</span></button>
 				<button class="x-tool" data-t="filter" title="${tx('FILTERLABEL')}">${ic('filter_alt')}<span class="x-tool-label">${tx('FILTERLABEL')}</span>${ic('toggle_off', 'x-filter-toggle')}</button>
 				<span class="x-sep"></span>
+				<button class="x-tool" data-t="ask" title="${tx('ASK_AI', 'Ask AI')}">${ic('ask_sparkle')}<span class="x-tool-label">${tx('ASK_AI', 'Ask AI')}</span></button>
 				<button class="x-tool ai" data-t="auto" title="${tx('AUTO_VISUALIZE')}">${ic('auto_awesome')}<span class="x-tool-label">${tx('AUTO_VISUALIZE')}</span></button>
-				<button class="x-tool" data-t="php" title="${tx('GENERATE')}">${fa('fa-brands fa-php', 'font-size:17px;color:#777bb3')}<span class="x-tool-label opt">PHP</span></button>
 				<button class="x-tool" data-t="share" title="${tx('SHARE')}">${ic('share')}<span class="x-tool-label opt">${tx('SHARE')}</span></button>
-				<button class="x-tool" data-t="preview" title="${tx('PREVIEW')}">${ic('visibility')}<span class="x-tool-label opt">${tx('PREVIEW')}</span></button>
 				<span class="x-grow"></span>
 				<button class="x-btn x-btn-success x-btn-sm" data-t="sample">${ic('dataset', 'i-sm')}${tx('SAMPLE_DATA')}</button>
 			</div>
@@ -752,24 +797,35 @@
 		const actions = {
 			new: fileNew, open: fileOpen, save: fileSave, add: addPanel,
 			data: () => go('/data/' + (S.sel || 0)), chart: () => go('/chart/' + (S.sel || 0)), theme: () => go('/theme'),
-			filter: toggleFilter, auto: () => go('/auto'), php: () => showCode('php'), share: showShare, preview: () => go('/preview'),
+			filter: toggleFilter, ask: toggleAsk, auto: () => go('/auto'), share: showShare,
 			sample: loadSample,
 		};
 		$$('[data-t]', main).forEach((b) => b.addEventListener('click', () => actions[b.dataset.t] && actions[b.dataset.t]()));
+		paintAsk();
 		loadCanvas(false);
 	}
 
-	async function loadCanvas(force) {
+	async function loadCanvas(force, keepXf) {
 		const details = $('#details');
 		if (!details) return;
 		if (force) details.innerHTML = '<div class="x-empty" style="padding-top:120px"><div class="x-spinner"></div></div>';
 		try {
-			const d = await api('canvas');
+			const d = await api('canvas', keepXf ? { query: { keepxf: 1 } } : undefined);
 			S.canvas = d;
+			S.xf = d.xfilters || [];   // 8.3 AN-04
+			window.DB_DD = {}; // 8.3 DN-01: the server renders every chart at its top level on a canvas load, so forget old drill state
 			setState(d.state);
 			if (S.sel >= d.panels.length) S.sel = 0;
-			S.filterOpen = d.filter.state === 'show' || d.filter.smartquery;
+			S.filterOpen = d.filter.state === 'show';
+			S.askAll = !!d.filter.smartquery_all;
+			if (d.filter.ask_model) S.askModel = d.filter.ask_model;
+			if (d.filter.ask_mode) S.askMode = d.filter.ask_mode;
+			if (d.filter.ask_tables !== undefined) { S.askTables = d.filter.ask_tables ? d.filter.ask_tables.split('|') : []; S.askTablesSet = true; }   // the dashboard keeps the ticked tables: a new or another dashboard starts with its own
+			else if (!S.askMode) S.askMode = d.panels.some((p) => p.type) ? 'query' : 'chart';   // a blank dashboard starts with Create a Chart
+			if (S.askOpen) { paintAsk(); askTablesRefresh(); }   // a new or another dashboard: the table icon follows its database at once
 			renderCanvas();
+			paintXfBar();
+			scnGhost();
 		} catch (e) {
 			if (!e.silent) details.innerHTML = `<div class="x-empty">${ic('error')}<div>${esc(e.message)}</div><button class="x-btn x-btn-sm" onclick="location.reload()">${tx('RESET')}</button></div>`;
 		}
@@ -778,6 +834,14 @@
 	function canvasColSize() {
 		const c = $('#details');
 		return c ? c.clientWidth / 12 : 80;
+	}
+
+	/* a blank chart (no data yet) takes a percentage of the screen height left below its top edge (no fixed px), so it scales with the screen */
+	const BLANK_FILL = 0.9;
+	function blankMaxHeight(top) {
+		const c = $('#details');
+		const y = c ? c.getBoundingClientRect().top : 0;
+		return Math.max(MIN_H, Math.floor((window.innerHeight - y - top) * BLANK_FILL)); // never below the normal minimum panel height, so a tiny value is never stored
 	}
 
 	function panelRect(p, cs) {
@@ -807,6 +871,7 @@
 		const cs = S.colSize = canvasColSize();
 		let bottom = 0;
 		d.panels.forEach((p) => {
+			if (p.empty) p.height = Math.min(p.height, blankMaxHeight(p.top)); // blank chart: fit the visible screen
 			const el = buildPanel(p);
 			const r = panelRect(p, cs);
 			place(el, r);
@@ -900,7 +965,8 @@
 		const body = $('.x-panel-body', el);
 		if (!gd.classList.contains('js-plotly-plot') && !gd._fullLayout) return;
 		try {
-			DashboardBuilder.relayout('col' + i, { width: Math.max(60, body.clientWidth - 12), height: Math.max(60, body.clientHeight - 10) });
+			const ddBar = $('.x-dd-bar', body); // 8.3 DN-01: breadcrumb bar takes room from the chart
+			DashboardBuilder.relayout('col' + i, { width: Math.max(60, body.clientWidth - 12), height: Math.max(60, body.clientHeight - (ddBar ? ddBar.offsetHeight : 0) - 10) });
 		} catch (e) {}
 	}
 
@@ -1048,6 +1114,8 @@
 			await api('layout_save', { body: {
 				left: ps.map((p) => p.left), top: ps.map((p) => p.top), height: ps.map((p) => p.height), width: ps.map((p) => p.width),
 				showhidefilter: S.filterOpen ? 'show' : 'hide',
+				smartquery_all: S.askAll ? 'true' : 'false',
+				ask_model: askModel(), ask_mode: S.askMode || 'chart', ask_tables: (S.askTables || []).join('|'),
 			} });
 		} catch (e) { errToast(e); }
 	}, 250);
@@ -1063,6 +1131,7 @@
 			i: ps.length, title: '', defaultTitle: '', type: '', source: '', status: { kind: 'db-off', connected: false, error: '' },
 			left: 0, top: ps.length ? Math.round(bottom + GAP) : 0, width: 4, height: 450, html: '', empty: true, failed: false,
 		};
+		p.height = blankMaxHeight(p.top);
 		ps.push(p);
 		const el = buildPanel(p);
 		const r = panelRect(p, S.colSize || canvasColSize());
@@ -1106,6 +1175,17 @@
 		saveLayout();
 	}
 
+	/* what-if analysis on / off for this dashboard (Edit menu); off also clears the sliders and the exports leave it out */
+	async function toggleWhatif() {
+		if (S.route !== '/') { go('/'); return; }
+		const on = !(S.canvas && S.canvas.scenario && S.canvas.scenario.enabled === false);
+		try {
+			await api('layout_save', { body: { whatif: on ? 'off' : 'on' } });
+			if (on) await api('scenario', { body: { mode: 'reset' } });
+			await loadCanvas(false, true);
+		} catch (e) { errToast(e); }
+	}
+
 	function paintFilterToggle() {
 		const bar = $('#showhide-filterid');
 		const tgl = $('.x-toolbar [data-t="filter"]');
@@ -1117,6 +1197,389 @@
 		if (bar) bar.classList.toggle('x-hidden', !S.filterOpen);
 	}
 
+	// ------------------------------------------------- cross-filter and slicers (8.3, AN-04)
+	/* A click on a bar / slice / point (Chart Settings > On click > Filter other charts) or a slicer panel sets a filter on a column.
+	   The server keeps the filters for the session and applies them to every chart that has the column; the canvas is then drawn again. */
+	S.xf = [];
+	function xfText(v) { return Array.isArray(v) ? v.join(', ') : String(v); }
+	function paintXfBar() { /* the filter bar dropdowns are the only filter UI; a click on a chart value toggles silently */ }
+	async function xfSend(body) {
+		try {
+			const r = await api('crossfilter', { body });
+			S.xf = r.filters || [];
+			paintXfBar();
+			await loadCanvas(false, true);
+		} catch (e) { errToast(e); }
+	}
+	window.db_xfilter = (col, value, src) => xfSend({ mode: 'toggle', col, value, src: src == null ? -1 : src });          // a click on a value
+	window.db_xfset = (col, values) => xfSend({ mode: 'set', col, values: JSON.stringify(values || []) });
+
+	// ------------------------------------------------- Ask AI panel (8.3, AI-01)
+	/* One panel on the right for Smart Query questions and (next step) chart building. Conversation is kept for
+	   the open session only (S.askMsgs). Models: Vizora (built in, no key) plus the provider set in Settings. */
+	S.askOpen = (() => { try { return localStorage.getItem('db_ask_open') === '1'; } catch (e) { return false; } })();
+	S.askMsgs = S.askMsgs || [];
+
+	function askModels() {
+		const ai = (S.boot && S.boot.ai) || {};
+		const names = { chatgpt: 'OpenAI', gemini: 'Gemini', deepseek: 'DeepSeek' };
+		const list = [{ id: 'vizora', label: 'Vizora' }];
+		if (ai.enable && ai.provider) list.push({ id: ai.provider, label: names[ai.provider] || ai.provider });
+		return list;   // real models only; "Add model" is added to the drop-down in paintAsk()
+	}
+
+	function askModel() {
+		const list = askModels();
+		if (S.askModel && list.some((m) => m.id === S.askModel)) return S.askModel;
+		return 'vizora';   // Vizora until the user picks another model; the choice is kept with the dashboard
+	}
+
+	function toggleAsk() {
+		if (S.route !== '/') { go('/'); return; }
+		S.askOpen = !S.askOpen;
+		try { localStorage.setItem('db_ask_open', S.askOpen ? '1' : '0'); } catch (e) {}
+		paintAsk();
+		setTimeout(() => window.dispatchEvent(new Event('resize')), 60);   // charts re-fit the narrower canvas
+		setTimeout(() => window.dispatchEvent(new Event('resize')), 380);   // and again when the slide has finished
+	}
+
+	function paintAsk() {
+		const main = $('#x-main');
+		if (!main) return;
+		const tgl = $('.x-toolbar [data-t="ask"]', main);
+		if (tgl) {
+			tgl.classList.toggle('active', !!S.askOpen);
+		}
+		main.classList.toggle('ask-open', !!S.askOpen);
+		let el = $('.x-ask', main);
+		if (!S.askOpen) {
+			if (el) { el.classList.remove('x-ask-in'); clearTimeout(el._rm); el._rm = setTimeout(() => el.remove(), 340); }   // slides out, then goes
+			return;
+		}
+		const tb = $('.x-toolbar', main);
+		if (tb) main.style.setProperty('--tb-h', tb.offsetHeight + 'px');
+		if (!el) {
+			el = h(`<aside class="x-ask" aria-label="${tx('ASK_AI', 'Ask AI')}">
+				<div class="x-ask-head">
+					<button class="x-btn x-btn-ghost x-btn-sm x-ask-mode" type="button" data-ask="mode" title="${tx('ASK_AI', 'Ask AI')}"></button>
+					<button class="x-btn x-btn-ghost x-btn-sm x-ask-tables" type="button" data-ask="tables" hidden title="${tx('ASK_AI_TABLES', 'Tables')}" aria-label="${tx('ASK_AI_TABLES', 'Tables')}">${ic('table_chart', 'i-sm')}</button>
+					<select class="x-input x-ask-model" aria-label="${tx('ASK_AI_MODEL', 'Model')}"></select>
+					<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" type="button" data-ask="close" title="${tx('CLOSE')}">${ic('close', 'i-sm')}</button>
+				</div>
+				<label class="x-ask-all"><input type="checkbox" data-ask="all"> <span>${tx('ASK_AI_ALL', 'Apply to the whole dashboard')}</span></label>
+				<div class="x-ask-msgs" aria-live="polite"></div>
+				<form class="x-ask-form" autocomplete="off">
+					<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" type="button" data-ask="plus" title="${tx('ASK_AI_ADD', 'Add data')}">${ic('add', 'i-sm')}</button>
+					<input class="x-input" name="q" type="text" maxlength="500" placeholder="" aria-label="${tx('ASK_AI', 'Ask AI')}">
+					<button class="x-btn x-btn-primary x-btn-sm x-icon-only" type="submit" title="${tx('ASK_AI_SEND', 'Send')}">${ic('send', 'i-sm')}</button>
+				</form>
+			</aside>`);
+			main.append(el);
+			requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add('x-ask-in')));   // slides in
+			$('[data-ask="close"]', el).addEventListener('click', toggleAsk);
+			$('[data-ask="tables"]', el).addEventListener('click', askTablesOpen);
+			askTablesRefresh();
+			$('.x-ask-msgs', el).addEventListener('change', (e) => {
+				const cb = e.target.closest('input[data-tb]');
+				if (!cb) return;
+				const set = new Set(S.askTables || []);
+				if (cb.checked) set.add(cb.dataset.tb); else set.delete(cb.dataset.tb);
+				S.askTables = Array.from(set);
+				saveLayout();
+				paintAskMsgs();   // every checklist in the conversation shows the same ticks
+			});
+			$('.x-ask-msgs', el).addEventListener('click', (e) => {
+				const ap = e.target.closest('[data-apply]');
+				if (ap) {
+					const msg = S.askMsgs[+ap.dataset.apply];
+					if (!S.askTables || !S.askTables.length) { toast(strip(t('ASK_AI_TABLES_NONE', 'Tick at least one table.'))); return; }
+					saveLayout();
+					if (msg && msg.pick && msg.pick.q) askSend(msg.pick.q, { ok: true });
+					else { S.askApplyOnce = true; S.askMsgs = S.askMsgs.filter((m) => !m.tblBtn); S.askMsgs.push({ r: 'a', t: strip(t('ASK_AI_TABLES_SET', 'Using: {t}')).replace('{t}', S.askTables.join(', ')) }); paintAskMsgs(); }   // Apply closes the list the icon opened
+					return;
+				}
+				const b = e.target.closest('.x-ask-chip');
+				if (!b) return;
+				if (b.dataset.q) { askSend(b.dataset.q); return; }
+				const msg = S.askMsgs[+b.dataset.m];
+				const c = msg && msg.chips && msg.chips[+b.dataset.c];
+				if (!c) return;
+				if (c.action === 'upload') { askUpload(); return; }
+				if (c.action === 'db') { go('/data/' + (S.sel || 0)); return; }
+				if (c.action === 'upgrade') { window.open(S.boot.license.upgrade, '_blank', 'noopener'); return; }
+				if (c.switch) { S.askMode = 'chart'; paintAskMode(); saveLayout(); }   // the request was meant for Create a Chart
+				askSend(c.q, { keep: !!c.keep, table: c.table || '', ok: !!c.ok });
+			});
+			$('[data-ask="all"]', el).addEventListener('change', (e) => { S.askAll = e.target.checked; saveLayout(); });
+			$('[data-ask="mode"]', el).addEventListener('click', (e) => {
+				const setMode = (m) => () => { S.askMode = m; paintAskMode(); paintAskMsgs(); saveLayout(); };
+				menu(e.currentTarget, [
+					{ label: strip(t('ASK_AI_MODE_CHART', 'Create a Chart')), icon: ic('bar_chart'), check: S.askMode !== 'query', onClick: setMode('chart') },
+					{ label: strip(t('ASK_AI_MODE_QUERY', 'Smart Query')), icon: ic('ask_sparkle'), check: S.askMode === 'query', onClick: setMode('query') },
+				]);
+			});
+			$('[data-ask="plus"]', el).addEventListener('click', (e) => {
+				const go2 = () => go('/data/' + (S.sel || 0));   // the data source panel we already have
+				menu(e.currentTarget, [
+					{ label: strip(t('ASK_AI_UPLOAD', 'Upload an Excel or PDF file')), icon: ic('upload_file'), onClick: askUpload },
+					{ label: strip(t('ASK_AI_DB', 'Connect a database')), icon: ic('database'), onClick: go2 },
+				]);
+			});
+			$('.x-ask-model', el).addEventListener('change', (e) => {
+				if (e.target.value === '__add') {   // "Add model": the Settings window, where the AI provider and key are set
+					e.target.value = askModel();
+					showSettings();
+					return;
+				}
+				S.askModel = e.target.value;
+				saveLayout();
+			});
+			$('.x-ask-form', el).addEventListener('submit', (e) => {
+				e.preventDefault();
+				const inp = e.currentTarget.q;
+				const q = inp.value;
+				inp.value = '';
+				askSend(q);
+			});
+		}
+		clearTimeout(el._rm);
+		el.classList.add('x-ask-in');
+		const allBox = $('[data-ask="all"]', el);
+		if (allBox) allBox.checked = !!S.askAll;
+		const sel = $('.x-ask-model', el);
+		sel.innerHTML = askModels().map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')
+			+ `<option value="__add">+ ${tx('ASK_AI_ADD_MODEL', 'Add model')}</option>`;
+		sel.value = askModel();
+		paintAskMode();
+		paintAskMsgs();
+	}
+
+	/* the button left of the input says which mode is on: Create (a chart) or Query (Smart Query) */
+	function paintAskMode() {
+		const el = $('.x-ask');
+		if (!el) return;
+		const q = S.askMode === 'query';
+		$('[data-ask="mode"]', el).innerHTML = `${ic(q ? 'ask_sparkle' : 'bar_chart', 'i-sm')}<span>${q ? tx('ASK_AI_BTN_QUERY', 'Query') : tx('ASK_AI_BTN_CHART', 'Create')}</span>${ic('expand_more', 'i-sm')}`;
+		const tb0 = $('[data-ask="tables"]', el); if (tb0) tb0.hidden = q || !(S.askTableList || []).length;
+		$('.x-ask-form input[name="q"]', el).placeholder = strip(t(q ? 'ASK_AI_PH_QUERY' : 'ASK_AI_PH_CHART', q ? 'Ask a question about your data' : 'Describe the chart you want'));
+	}
+
+	async function askExamples(mode) {
+		S.askEx = S.askEx || {};
+		const key = mode + ':' + (S.state.file || '') + ':' + (S.canvas ? S.canvas.panels.length : 0);
+		if (S.askEx.key === key && S.askEx[mode]) return S.askEx[mode];
+		if (S.askEx.key !== key) S.askEx = { key };
+		try { S.askEx[mode] = ((await api('ask_suggest', { body: { sel: S.sel || 0, mode } })).suggestions || []).slice(0, 5); } catch (e) { S.askEx[mode] = []; }
+		return S.askEx[mode];
+	}
+
+	function paintAskMsgs() {
+		const box = $('.x-ask .x-ask-msgs');
+		if (!box) return;
+		if (!S.askMsgs.length) {
+			const q = S.askMode === 'query';
+			const mode = q ? 'query' : 'chart';
+			box.innerHTML = `<div class="x-ask-empty">${ic(q ? 'ask_sparkle' : 'bar_chart')}<p>${q ? tx('ASK_AI_HELLO_QUERY', 'Ask a question about the data in your charts, for example the top 5 customers.') : tx('ASK_AI_HELLO_CHART', 'Describe the chart you want, for example a pie chart of Region by Sales.')}</p></div><div class="x-ask-ex"></div>`;
+			askExamples(mode).then((ex) => {
+				const t0 = $('.x-ask .x-ask-ex');
+				if (!t0 || S.askMsgs.length || S.askMode !== (q ? 'query' : 'chart') || !ex.length) return;
+				t0.innerHTML = `<p class="x-ask-try">${tx('ASK_AI_TRY', 'Try one of these:')}</p><div class="x-ask-chips">${ex.map((x) => `<button type="button" class="x-ask-chip" data-q="${esc(x)}">${esc(x)}</button>`).join('')}</div>`;
+			});
+			return;
+		}
+		box.innerHTML = S.askMsgs.map((m) => m.r === 'u'
+			? `<div class="x-ask-msg me">${esc(m.t)}</div>`
+			: `<div class="x-ask-msg ai">${m.busy ? `<span class="x-ask-work">${esc(m.t)}<i></i><i></i><i></i></span>` : esc(m.t)}${m.pick ? `<div class="x-ask-tbl">${m.pick.tables.map((n) => `<label><input type="checkbox" data-tb="${esc(n)}"${(S.askTables || []).indexOf(n) >= 0 ? ' checked' : ''}> <span>${esc(n)}</span></label>`).join('')}<i class="x-ask-tbl-br"></i><button type="button" class="x-btn x-btn-primary x-btn-sm" data-apply="${S.askMsgs.indexOf(m)}">${tx('ASK_AI_APPLY', 'Apply')}</button></div>` : ''}${(m.chips || []).length ? `<div class="x-ask-chips">${m.chips.map((c, k) => `<button type="button" class="x-ask-chip" data-m="${S.askMsgs.indexOf(m)}" data-c="${k}">${esc(c.label)}</button>`).join('')}</div>` : ''}</div>`).join('');
+		box.scrollTop = box.scrollHeight;
+	}
+
+	/* the Tables checklist: only for a database (never for an Excel, CSV or PDF file) */
+	async function askTablesRefresh() {
+		try {
+			const r = await api('ask_tables', { body: { sel: S.sel || 0 } });
+			S.askTableList = (r.tables || []);
+			const known = new Set(S.askTableList);
+			if (S.askTablesSet || (r.active || []).length) {
+				if (!S.askTablesSet) { S.askTables = r.active || []; S.askTablesSet = true; }
+				S.askTables = (S.askTables || []).filter((n) => known.has(n));
+			}
+			const b = $('.x-ask [data-ask="tables"]');
+			if (b) b.hidden = S.askTableList.length < 1 || S.askMode === 'query';
+		} catch (e) { S.askTableList = []; }
+		return S.askTableList || [];
+	}
+
+	async function askTablesOpen() {
+		const open = S.askMsgs.findIndex((m) => m.tblBtn);
+		if (open >= 0) { S.askMsgs.splice(open, 1); paintAskMsgs(); return; }   // the icon again hides the list
+		const list = await askTablesRefresh();
+		if (!list.length) return;
+		S.askMsgs.push({ r: 'a', tblBtn: true, t: strip(t('ASK_AI_PICKTABLE_MULTI', 'Tick the tables to use, then press Apply. You can change this at any time.')), pick: { tables: list, q: '' } });
+		paintAskMsgs();
+	}
+
+	function askErrText(res) {
+		if (res.code === 'no_smartquery') return strip(t('ASK_AI_NONE', 'No chart on this dashboard has Smart Query turned on. Turn it on in Chart Settings, then ask again.'));
+		if (res.code === 'no_ai') return strip(t('ASK_AI_NOAI', 'No AI model is set up yet. Use Add model to add your key.'));
+		if (res.code === 'timeout') return strip(t('ASK_AI_TIMEOUT', 'The AI model did not answer in time. Please try again.')) + (res.message ? ' (' + res.message + ')' : '');
+		if (res.code === 'ai_error' && res.message) return strip(t('ASK_AI_ERROR', 'The AI model returned an error:')) + ' ' + res.message;
+		return strip(t('ASK_AI_FAIL', 'That did not work. Check your AI settings and try again.'));
+	}
+
+	async function askChips(m) {
+		try {
+			const sg = await api('ask_suggest', { body: { sel: S.sel || 0, mode: S.askMode || 'chart' } });
+			m.chips = (sg.suggestions || []).map((x) => ({ label: x, q: x }));
+		} catch (e) { /* no suggestions: the message alone is enough */ }
+	}
+
+	/* the file browser straight away (Excel, CSV or PDF, 1 MB like the Auto Visualize upload), then the file is connected to the selected panel */
+	function askUpload() {
+		const inp = document.createElement('input');
+		inp.type = 'file';
+		inp.accept = '.csv,.xlsx,.pdf';
+		inp.addEventListener('change', async () => {
+			const f = inp.files && inp.files[0];
+			if (!f) return;
+			const say = (txt) => { S.askMsgs.push({ r: 'a', t: txt }); paintAskMsgs(); };
+			if (!/\.(csv|xlsx|pdf)$/i.test(f.name)) { say(strip(t('ASK_AI_BADEXT', 'Invalid file extension. Please upload CSV, XLSX, or PDF.'))); return; }
+			if (f.size > 1024 * 1024) { say(strip(t('ASK_AI_BIG', 'File size exceeds the 1 MB limit. Please upload a smaller file.'))); return; }
+			const fd = new FormData();
+			fd.append('col', S.sel || 0);
+			fd.append('source', 'upload');
+			fd.append('rdbms', '');
+			fd.append('selectedfile', '');
+			fd.append('fileToUpload', f);
+			const m = { r: 'a', t: strip(t('ASK_AI_UPLOADING', 'Uploading the file')), busy: true };
+			S.askMsgs.push(m);
+			paintAskMsgs();
+			try {
+				const r = await api('ds_save', { body: fd });
+				m.busy = false;
+				if (r.connected) {
+					m.t = strip(r.message || '');
+					S.askEx = null; S.askLast = null;
+					await loadCanvas(true);
+					toast(strip(r.message || ''));
+				} else m.t = (strip(r.message || '') + (r.error ? ' ' + r.error : '')).trim() || askErrText({ code: 'error' });
+			} catch (e) {
+				m.busy = false;
+				m.t = askErrText({ code: 'error' });
+			}
+			paintAskMsgs();
+		});
+		inp.click();
+	}
+
+	async function askSend(q, opt) {
+		q = (q || '').trim();
+		if (!q) return;
+		opt = opt || {};
+		S.askMsgs.push({ r: 'u', t: q });
+		const m = { r: 'a', t: strip(t('ASK_AI_WORKING', 'Working')), busy: true };
+		S.askMsgs.push(m);
+		paintAskMsgs();
+		const slow = setTimeout(() => { if (m.busy) { m.t = strip(t('ASK_AI_STILL', 'Still working, this can take a moment')); paintAskMsgs(); } }, 8000);
+		const model = askModel();
+		try {
+			// one request decides: a chart to build or change, or a question about the data
+			let tabs = opt.table ? [opt.table] : [];
+			if (!tabs.length && (S.askMode || 'chart') !== 'query') {
+				await askTablesRefresh();   // a file (or no database): nothing to tick, the old behaviour
+				if ((S.askTableList || []).length && (S.askTables || []).length) tabs = S.askTables.slice();
+			}
+			let r;
+			const okFlag = (opt.ok || S.askApplyOnce) ? '1' : '';   // tables just chosen with the icon and Apply: the next dashboard prompt uses them without asking again
+			S.askApplyOnce = false;
+			if (tabs.length > 1) {
+				// a dashboard is built from all ticked tables in one request; charts are built one table at a time (a table with no number column is skipped)
+				let n = 0, last = null, stop = null, fail = null, done = null;
+				const skipped = [];
+				for (let ti = 0; ti < tabs.length; ti++) {
+					m.t = strip(t('ASK_AI_WORKING', 'Working')) + ' ' + tabs[ti];
+					paintAskMsgs();
+					const ri = await api('ask_chart', { body: { q, model, mode: 'chart', sel: S.sel || 0, last: '', keep: '1', table: tabs[ti], tables_all: ti === 0 ? tabs.join('|') : '', tables_ok: okFlag } });
+					if (ri.ok && ri.intent === 'dashboard') { done = ri; break; }
+					if (!ri.ok) {
+						if (ri.code === 'no_number' || ri.code === 'no_chart') { skipped.push(tabs[ti]); fail = ri; continue; }
+						stop = ri; break;
+					}
+					n++; last = ri;
+				}
+				if (done) r = done;
+				else if (stop) r = stop;
+				else if (n > 0) r = Object.assign({}, last, { multi: n, skipped });
+				else r = fail || { ok: false, code: 'no_chart', suggestions: [] };
+			} else {
+				r = await api('ask_chart', { body: { q, model, mode: S.askMode || 'chart', sel: S.sel || 0, last: S.askLast == null ? '' : S.askLast, keep: opt.keep ? '1' : '', table: opt.table || tabs[0] || '', tables_ok: okFlag } });
+			}
+			if (!r.ok) {
+				if (r.code === 'no_data') {
+					m.t = strip(t('ASK_AI_NODATA', 'Connect a database or upload a file first, then ask for a chart.'));
+					m.chips = [{ label: strip(t('ASK_AI_UPLOAD', 'Upload an Excel or PDF file')), action: 'upload' }, { label: strip(t('ASK_AI_DB', 'Connect a database')), action: 'db' }];
+				} else if (r.code === 'table_ready') {
+					m.t = strip(t('ASK_AI_TABLEREADY', 'Using the table {t}. What would you like to create?')).replace('{t}', r.table || '');
+					m.chips = (r.suggestions || []).map((x) => ({ label: x, q: x }));
+				} else if (r.code === 'pick_table') {
+					m.t = strip(t('ASK_AI_PICKTABLE_MULTI', 'Tick the tables to use, then press Apply. You can change this at any time.'));
+					m.pick = { tables: r.tables || [], q };
+					S.askTableList = r.tables || [];
+					const bt = $('.x-ask [data-ask="tables"]'); if (bt) bt.hidden = false;
+				} else if (r.code === 'wrong_mode') {
+					m.t = strip(t('ASK_AI_WRONGMODE', 'Smart Query only filters the data on your dashboard. To build charts, switch to Create a Chart.'));
+					m.chips = [{ label: strip(t('ASK_AI_SWITCH', 'Switch to Create a Chart and run this')), q, switch: true }];
+				} else if (r.code === 'dash_confirm') {
+					m.t = strip(t('ASK_AI_DASH_CONFIRM', 'This dashboard already has charts. Do you want to clear it and create a new dashboard? Click the prompt below to continue.'));
+					m.chips = (r.suggestions || []).map((x) => ({ label: x, q: x, ok: true }));
+				} else if (r.code === 'no_chart' || r.code === 'dash_soon' || r.code === 'no_number') {
+					m.t = strip(r.code === 'no_number' ? t('ASK_AI_NONUM', 'I could not find a number column to chart. Try one of these:') : r.code === 'dash_soon' ? t('ASK_AI_DASH_SOON', 'Building a whole dashboard from one prompt is coming soon. For now, ask for one chart at a time, for example:') : t('ASK_AI_NOCHART', 'I could not turn that into a chart. Try one of these:'));
+					m.chips = (r.suggestions || []).map((x) => ({ label: x, q: x }));
+				} else if (r.code === 'paid_type') {
+					m.t = strip(t('ASK_AI_PAID', '{type} charts are a paid feature. Please upgrade to create them.')).replace('{type}', r.type || '');
+					m.chips = [{ label: strip(t('FREE_SEE_PRICING', 'See pricing')), action: 'upgrade' }].concat((r.suggestions || []).map((x) => ({ label: x, q: x })));
+				} else m.t = askErrText(r);
+			} else if (r.intent === 'dashboard') {
+				S.sel = r.col;
+				S.askLast = null;
+				await loadCanvas(true);
+				m.t = strip(t('ASK_AI_DASH_DONE', 'Dashboard created: {k} KPIs and {c} charts.')).replace('{k}', r.kpis).replace('{c}', r.charts);
+				if (r.multi > 1) m.t = strip(t('ASK_AI_TABLES_DONE', 'Dashboard created from {n} tables.')).replace('{n}', r.multi);
+				else if (r.capped) m.t += ' ' + strip(t('ASK_AI_DASH_CAP', 'To fit everything on the dashboard I created {n} items (12 is the maximum).')).replace('{n}', r.capped);
+				if (r.auto) m.t = strip(t('ASK_AI_DASH_AUTO', "We couldn't match your description to specific columns or chart types, so we generated an auto-dashboard instead.")) + ' ' + m.t;
+				if (r.locked && r.locked.length) m.t += ' ' + strip(t('ASK_AI_PAID_DASH', 'Not added (paid feature): {type}. Please upgrade to include them.')).replace('{type}', r.locked.join(', '));
+				const el0 = document.querySelector('.x-panel[data-i="' + r.col + '"]');
+				if (el0) el0.scrollIntoView({ behavior: 'smooth', block: 'start' });
+			} else if (r.intent === 'chart') {
+				S.sel = r.col;
+				S.askLast = r.col;
+				await loadCanvas(true);
+				const el = document.querySelector('.x-panel[data-i="' + r.col + '"]');
+				if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+				m.t = strip(t(r.mode === 'modify' ? 'ASK_AI_CHART_UPD' : 'ASK_AI_CHART_DONE', r.mode === 'modify' ? 'Updated the chart:' : 'Added a chart:')) + ' ' + (r.summary ? r.summary + ' (' + r.type + ')' : r.type);
+				if (r.multi > 1) m.t = strip(t('ASK_AI_TABLES_CHARTS', 'Added {n} charts, one for each ticked table.')).replace('{n}', r.multi);
+				if (r.mode === 'modify') m.chips = [{ label: strip(t('ASK_AI_KEEP', 'Keep both charts')), q, keep: true }];
+			} else {
+				let res = await smartQuery(r.phrase || q, 'vizora');   // every model works the same way: the model only turns the question into a clear request, Vizora applies it
+				if (!res.ok && res.code === 'vz_none' && r.phrase && r.phrase !== q) res = await smartQuery(q, 'vizora');   // the model's wording did not match: try the question as typed
+				if (res.ok && res.message) {
+					const ml = (askModels().find((x) => x.id === model) || {}).label || 'Vizora';
+					m.t = (model === 'vizora' ? strip(t('ASK_AI_VZ_DONE', 'Vizora applied:')) : strip(t('ASK_AI_MODEL_DONE', '{m} applied:')).replace('{m}', ml)) + ' ' + res.message + '. ' + strip(t('ASK_AI_RESET', 'Use the refresh button in the filter bar to go back.'));
+				}
+				else if (res.code === 'vz_none') {
+					m.t = strip(t('ASK_AI_VZ_NONE', 'I could not match that to your data. Try one of these:'));
+					await askChips(m);
+				} else if (res.ok) m.t = strip(t('ASK_AI_DONE', 'Done. The dashboard now shows the result. Use the refresh button in the filter bar to go back.'));
+				else m.t = askErrText(res);
+			}
+			if (r && r.ok && r.skipped && r.skipped.length) m.t += ' ' + strip(t('ASK_AI_TABLES_SKIP', 'Skipped (no number column): {t}.')).replace('{t}', r.skipped.join(', '));
+		} catch (e) {
+			m.t = askErrText({ code: 'error' });
+		}
+		clearTimeout(slow);
+		m.busy = false;
+		paintAskMsgs();
+	}
+
 	/* 7.x col.php filter bar: date / number / list filters + Smart Query */
 	function renderFilterBar() {
 		const bar = $('#showhide-filterid');
@@ -1126,17 +1589,75 @@
 		const spans = '<span id="defaultfilterid" class="x-filter-spans"><span id="datefilteridshow"></span><span id="numberfilteridshow"></span><span id="filteridshow"></span></span>';
 		if (!d.filter.found) {
 			bar.innerHTML = `${ic('filter_alt_off', 'x-filter-ico')}<span>${tx('NO_FILTER')} <a href="https://dashboardbuilder.net/apply-filter-to-a-chart" target="_blank" rel="noopener">${tx('HOWTO_APPLY_FILTER')}</a></span><span hidden>${spans}</span>`;
+			paintScenario(bar);
 			return;
 		}
 		bar.innerHTML = `${ic('filter_alt', 'x-filter-ico')}
 			${spans}
-			${d.filter.smartquery ? `<form class="x-smart" id="nlp-query" autocomplete="off">
-				${ic('auto_awesome', 'i-sm')}<input class="x-input" type="text" name="smart-query" id="smart-query" placeholder="Ask Smart Query" aria-label="Smart Query">
-				<button class="x-btn x-btn-primary x-btn-sm x-icon-only" type="submit" title="Submit Query">${ic('send', 'i-sm')}</button></form>` : ''}
 			<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" type="button" data-refresh title="${tx('RESET')}">${ic('refresh', 'i-sm')}</button>`;
 		$('[data-refresh]', bar).addEventListener('click', () => loadCanvas(true));
-		const f = $('#nlp-query', bar);
-		if (f) f.addEventListener('submit', (e) => { e.preventDefault(); smartQuery(f['smart-query'].value); });
+		paintScenario(bar);
+	}
+
+	// ------------------------------------------------- what-if scenario sliders (8.3, PL-01)
+	/* One slider per measure used by the charts (-50% to +100%). The server scales that measure in every chart that uses it
+	   (nothing is saved; a normal reload starts again). The section folds up and down inside the filter bar. */
+	S.scnOpen = false;
+	function paintScenario(bar) {
+		const host = (bar && bar.parentNode) || bar;   // floats at the bottom-left of the page, so it does not live inside the (possibly hidden) filter bar
+		$$('.x-scn', host).forEach((o) => o.remove());
+		const sc = S.canvas && S.canvas.scenario;
+		if (!sc || !sc.measures || !sc.measures.length || sc.enabled === false) return;
+		const vals = sc.values || {};
+		const act = Object.keys(vals).filter((k) => +vals[k] !== 0).length;
+		const wrap = document.createElement('div');
+		wrap.className = 'x-scn' + (S.scnOpen ? ' open' : '');
+		wrap.innerHTML = `<button type="button" class="x-scn-head" aria-expanded="${S.scnOpen ? 'true' : 'false'}">${ic('tune', 'i-sm')}<b>${esc(t('SCN_TITLE', 'What-if scenario'))}</b>${act ? `<span class="x-scn-badge">${act}</span>` : ''}<span class="x-grow"></span>${ic(S.scnOpen ? 'expand_less' : 'expand_more', 'i-sm')}</button>
+			<div class="x-scn-body"><div class="x-scn-inner">${sc.measures.map((m, i) => {
+				const v = +vals[m] || 0;
+				return `<label class="x-scn-row"><span class="x-scn-name" title="${esc(m)}">${esc(m)}</span><input type="range" min="-50" max="100" step="1" value="${v}" data-scn="${i}"><output>${v > 0 ? '+' : ''}${v}%</output></label>`;
+			}).join('')}<button type="button" class="x-btn x-btn-ghost x-btn-sm" data-scn-reset>${ic('restart_alt', 'i-sm')}${esc(t('SCN_RESET', 'Reset scenario'))}</button></div></div>`;
+		host.appendChild(wrap);
+		$('.x-scn-head', wrap).addEventListener('click', () => { S.scnOpen = !S.scnOpen; wrap.classList.toggle('open', S.scnOpen); const h = $('.x-scn-head', wrap); h.setAttribute('aria-expanded', S.scnOpen ? 'true' : 'false'); $$('svg', h).pop().outerHTML = ic(S.scnOpen ? 'expand_less' : 'expand_more', 'i-sm'); });
+		let timer = 0;
+		$$('input[data-scn]', wrap).forEach((r) => {
+			const out = r.nextElementSibling;
+			r.addEventListener('input', () => { const v = +r.value; out.textContent = (v > 0 ? '+' : '') + v + '%'; });
+			r.addEventListener('change', () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => scnSend({ mode: 'set', col: sc.measures[+r.dataset.scn], pct: r.value }), 150);
+			});
+		});
+		$('[data-scn-reset]', wrap).addEventListener('click', () => scnSend({ mode: 'reset' }));
+	}
+	/* the real values of a changed measure, drawn as a dotted grey line behind the scenario (bar / line / area charts) */
+	function scnGhost(tries) {
+		const base = S.canvas && S.canvas.scnbase;
+		if (!base || !window.DashboardBuilder) return;
+		const cols = Object.keys(base);
+		if (!cols.length) return;
+		let pending = false;
+		cols.forEach((c) => {
+			const gd = document.getElementById('col' + c);
+			if (!gd) return;
+			if (!gd.data) { pending = true; return; }
+			if (gd.dataset.scnGhost === '1') return;
+			const add = [];
+			Object.keys(base[c]).forEach((si) => {
+				const tr = gd.data[+si], b = base[c][si];
+				if (!tr || !b || !b.v || !b.v.length) return;
+				const line = { dash: 'dot', width: 2, color: '#94a3b8' };
+				const marker = { size: 5, color: '#94a3b8' };
+				add.push(b.ax === 'y'
+					? { type: 'scatter', mode: 'lines+markers', x: tr.x, y: b.v, name: t('SCN_ACTUAL', 'Actual'), line, marker, showlegend: !add.length }
+					: { type: 'scatter', mode: 'lines+markers', x: b.v, y: tr.y, name: t('SCN_ACTUAL', 'Actual'), line, marker, showlegend: !add.length });
+			});
+			if (add.length) { gd.dataset.scnGhost = '1'; try { DashboardBuilder.addTraces(gd, add); } catch (e) { console.warn(e); } }
+		});
+		if (pending && (tries || 0) < 6) setTimeout(() => scnGhost((tries || 0) + 1), 500);
+	}
+	async function scnSend(body) {
+		try { await api('scenario', { body }); await loadCanvas(false, true); } catch (e) { errToast(e); }
 	}
 
 	/* 7.x filter widgets (generated by the chart engine) */
@@ -1163,21 +1684,48 @@
 		}
 	}
 
-	/* 7.x col.php: Smart Query answers come from the published dashboard */
-	async function smartQuery(q) {
-		if (!q.trim()) return;
-		const details = $('#details');
-		details.innerHTML = '<div class="x-empty" style="padding-top:120px"><div class="x-spinner"></div></div>';
-		details.style.height = '';
+	/* 7.x col.php: Smart Query answers come from the published dashboard.
+	   8.3: returns { ok, code, message } and leaves the canvas alone until there is a real answer */
+	async function smartQuery(q, model) {
+		if (!q.trim()) return { ok: false, code: 'empty' };
+		const ctl = new AbortController();
+		const timer = setTimeout(() => ctl.abort(), 75000);
+		let note = '';
 		try {
 			const fd = new FormData();
 			fd.append('smart-query', q);
 			fd.append('sq-filename', S.state.file || '');
-			const r = await fetch(BASE + 'dashboard?fragment=1', { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
+			if (model === 'vizora') fd.append('sq-model', 'vizora');
+			if (S.state.page) fd.append('page', S.state.page);
+			const r = await fetch(BASE + 'dashboard?fragment=1', { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, signal: ctl.signal });
+			if ((r.headers.get('Content-Type') || '').includes('application/json')) {
+				const j = await r.json();
+				return { ok: false, code: j.code || 'error', message: j.message || '' };
+			}
 			const html = await r.text();
+			const head = html.slice(0, 3000);
+			if (/xdebug-error|<b>Fatal error<\/b>|Fatal error:/i.test(head)) {
+				const tmp = document.createElement('div');
+				tmp.innerHTML = head;
+				return { ok: false, code: /Maximum execution time/i.test(head) ? 'timeout' : 'error', message: (tmp.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 200) };
+			}
+			if (/alert-danger/.test(head) && !/x-panel|id="col/.test(html)) {   // a provider error shown by the engine
+				const tmp = document.createElement('div');
+				tmp.innerHTML = head;
+				return { ok: false, code: 'ai_error', message: (tmp.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
+			}
+			if (model === 'vizora') {
+				if (r.headers.get('X-Vizora-Match') !== '1') return { ok: false, code: 'vz_none' };
+				note = decodeURIComponent(r.headers.get('X-Vizora-Note') || '');
+			}
+			const details = $('#details');
+			details.style.height = '';
 			details.classList.add('x-canvas-view');
 			runHtml(details, html);
-		} catch (e) { errToast(e); }
+			return { ok: true, message: note };
+		} catch (e) {
+			return { ok: false, code: e.name === 'AbortError' ? 'timeout' : 'error', message: e.message || '' };
+		} finally { clearTimeout(timer); }
 	}
 
 	// ---------------------------------------------------------------- pages
@@ -1226,8 +1774,7 @@
 		if (!a || a.classList.contains('x-hidden')) return;
 		const st = S.state || {};
 		const ps = (S.canvas && S.canvas.panels) || [];
-		let pages = `<div class="x-nav-item x-nav-main${!st.page ? ' active' : ''}" data-page="0" role="button" tabindex="0" title="${tx('MAIN')}">${ic('dashboard', 'i-sm')}<span class="x-nav-text">${tx('MAIN')}</span>
-			<button class="x-btn x-btn-ghost x-btn-xs x-icon-only x-aside-tgl" data-act="aside" aria-controls="x-aside"></button></div>`;
+		let pages = `<div class="x-nav-item x-nav-main${!st.page ? ' active' : ''}" data-page="0" role="button" tabindex="0" title="${tx('MAIN')}">${ic('dashboard', 'i-sm')}<span class="x-nav-text">${tx('MAIN')}</span></div>`;
 		for (let i = 1; i <= (st.pages || 0); i++) {
 			pages += `<div class="x-nav-item${st.page === i ? ' active' : ''}" data-page="${i}" role="button" tabindex="0" title="${tx('PAGE')} ${i}">${ic('description', 'i-sm')}<span class="x-nav-text">${tx('PAGE')} ${i}</span>
 				<span class="x-nav-act"><button class="x-mini" data-delpage="${i}" title="${tx('DELETE')}">${ic('close', 'i-xs')}</button></span></div>`;
@@ -1240,7 +1787,9 @@
 				<span class="x-dot ${ok ? 'ok' : (p.status && p.status.error ? 'bad' : '')}" title="${ok ? tx('CONNECTED') : tx('ADDDATA')}"></span></div>`;
 		}).join('');
 		a.innerHTML = `
+			<button type="button" class="x-nav-item x-aside-menu active" data-act="aside" aria-controls="x-aside"></button>
 			<div class="x-aside-sec">
+				<button type="button" class="x-nav-item x-aside-dt" data-opn title="${tx('ADD_PAGE')}" ${st.page ? 'disabled' : ''}>${ic('alt_route', 'i-sm')}</button>
 				<div class="x-aside-title"><span class="x-label">${tx('DRILLTHROUGH')}</span>
 					<button class="x-btn x-btn-ghost x-btn-xs x-icon-only" data-addpage title="${tx('ADD_PAGE')}" ${st.page ? 'disabled' : ''}>${ic('add', 'i-sm')}</button></div>
 				${pages}
@@ -1276,8 +1825,101 @@
 		$('[data-go="/auto"]', a).addEventListener('click', () => go('/auto'));
 		$('[data-tour]', a).addEventListener('click', () => showTour(false));
 		$('[data-act="aside"]', a).addEventListener('click', (e) => { e.stopPropagation(); toggleAside(); });
+		$('[data-opn]', a).addEventListener('click', addPage);   // collapsed rail: the drill-through icon adds a drill-through page
 		paintAsideToggle();
 	}
+
+	// 8.3 DN-02: breadcrumb bar ------------------------------------------------
+	function ddPaintBar(col) {
+		const state = window.DB_DD && window.DB_DD[col];
+		const panel = document.querySelector(`.x-panel[data-i="${col}"]`);
+		if (!panel) return;
+		const body = panel.querySelector('.x-panel-body');
+		if (!body) return;
+		let bar = body.querySelector('.x-dd-bar');
+		if (!state || !state.crumbs || !state.crumbs.length) {
+			if (bar) { bar.remove(); setTimeout(() => relayoutPanel(col), 60); }
+			return;
+		}
+		if (!bar) {
+			bar = document.createElement('div');
+			bar.className = 'x-dd-bar';
+			body.insertBefore(bar, body.firstChild);
+		}
+		const crumbs = state.crumbs;
+		const sep = `<span class="x-dd-sep">${ic('chevron_right', 'i-xs')}</span>`;
+		const all = `<button class="x-dd-crumb x-dd-home" data-ddi="-1">${tx('ALL', 'All')}</button>`;
+		const middle = crumbs.map((c, i) => `<button class="x-dd-crumb" data-ddi="${i}">${esc(c.value)}</button>`).join(sep);
+		bar.innerHTML = `
+			<div class="x-dd-crumbs">${all}${sep}${middle}</div>
+			<div class="x-dd-actions">
+				<button class="x-btn x-btn-ghost x-btn-xs x-dd-up" data-col="${col}" title="${tx('DRILL_UP', 'Up')}">${ic('arrow_upward', 'i-xs')}<span>${tx('DRILL_UP', 'Up')}</span></button>
+				<button class="x-btn x-btn-ghost x-btn-xs x-dd-reset" data-col="${col}" title="${tx('RESET', 'Reset')}">${ic('restart_alt', 'i-xs')}<span>${tx('RESET', 'Reset')}</span></button>
+			</div>`;
+		setTimeout(() => relayoutPanel(col), 60); // 8.3 DN-01: fit the chart to the space left under the bar
+		bar.querySelectorAll('.x-dd-crumb').forEach((btn) => {
+			btn.addEventListener('click', () => {
+				const idx = +btn.dataset.ddi; // -1 = all, 0..n-1 = crumb index
+				const st = window.DB_DD[col];
+				if (!st) return;
+				if (idx === -1) {
+					// reset to base
+					st.crumbs = [];
+					st.level = st.base;
+					ddResetServer(col);
+				} else {
+					// drill back to crumb idx (keep 0..idx, level = crumb[idx+1] or next of crumb[idx])
+					const DD_NEXT = { YEAR: 'QTR', QTR: 'MON', MON: 'DAY' };
+					st.crumbs = st.crumbs.slice(0, idx + 1);
+					st.level = DD_NEXT[st.crumbs[idx].level] || 'DAY';
+					if (typeof db_panel_drilldown === 'function') db_panel_drilldown(col, st);
+					ddPaintBar(col);
+				}
+			});
+		});
+		const upBtn = bar.querySelector('.x-dd-up');
+		if (upBtn) upBtn.addEventListener('click', () => {
+			const st = window.DB_DD[col];
+			if (!st || !st.crumbs.length) return;
+			const DD_NEXT = { YEAR: 'QTR', QTR: 'MON', MON: 'DAY' };
+			const popped = st.crumbs.pop();
+			st.level = popped.level; // go back to that level
+			if (!st.crumbs.length) {
+				// back to base — server reset then re-render at base
+				ddResetServer(col);
+			} else {
+				if (typeof db_panel_drilldown === 'function') db_panel_drilldown(col, st);
+				ddPaintBar(col);
+			}
+		});
+		const resetBtn = bar.querySelector('.x-dd-reset');
+		if (resetBtn) resetBtn.addEventListener('click', () => ddResetServer(col));
+	}
+
+	async function ddResetServer(col) {
+		const st = window.DB_DD && window.DB_DD[col];
+		if (st) { st.crumbs = []; st.level = st.base; }
+		try {
+			const r = await api('drilldown', { body: { col: col, reset: '1' } });
+			// re-render panel at base level
+			if (typeof db_panel_drilldown === 'function') {
+				db_panel_drilldown(col, window.DB_DD[col]);
+			}
+		} catch (err) { errToast(err); }
+		ddPaintBar(col);
+	}
+
+	// listen for drill events from dashboard_dist.php click handler
+	document.addEventListener('db:drilldown', (e) => {
+		const col = e.detail && e.detail.col;
+		if (col === undefined || col === null) return;
+		ddPaintBar(col);
+	});
+	document.addEventListener('db:drilldown:done', (e) => {
+		const col = e.detail && e.detail.col;
+		if (col === undefined || col === null) return;
+		ddPaintBar(col);
+	});
 
 	// ============================================================== files
 	/* a sortable list of stored dashboards (7.x showfiles.php) */
@@ -1328,6 +1970,10 @@
 	function afterFileChange(st) {
 		setState(st);
 		S.sel = 0;
+		S.askMsgs = [];   // a different dashboard: the Ask AI conversation starts again
+		S.askLast = null;
+		S.askModel = null; S.askMode = null; S.askEx = null;   // the new dashboard brings its own Ask AI choices
+		if (S.askOpen && typeof paintAskMsgs === 'function') paintAskMsgs();
 		if (S.route === '/') loadCanvas(true); else go('/');
 	}
 
@@ -1336,6 +1982,15 @@
 		if (!ok) return;
 		try {
 			const r = await api('file_new', { body: {} });
+			afterFileChange(r.state);
+		} catch (e) { errToast(e); }
+	}
+
+	async function fileClearData() {
+		const ok = await confirmBox(esc(tx('CLEAR_DATA')) + '?', { title: tx('CLEAR_DATA'), danger: true, ok: tx('CLEAR_DATA'), icon: ic('backspace') });
+		if (!ok) return;
+		try {
+			const r = await api('file_clear', { body: {} });
 			afterFileChange(r.state);
 		} catch (e) { errToast(e); }
 	}
@@ -1457,6 +2112,7 @@
 					<label><input type="radio" name="linkoption" value="globe" ${d.option !== 'restricted' ? 'checked' : ''}><span>${ic('public', 'i-sm')}${tx('PUBLICLINK')}</span></label>
 					<label><input type="radio" name="linkoption" value="restricted" ${d.option === 'restricted' ? 'checked' : ''}><span>${ic('lock', 'i-sm')}${tx('RESTRICTED')}</span></label>
 				</div></div>
+			<div class="x-field"><label class="x-check"><input type="checkbox" name="askai" ${d.askai ? 'checked' : ''}> <span>${ic('auto_awesome', 'i-sm')} ${tx('SHARE_ASK_AI', 'Allow Ask AI on this link')}</span></label></div>
 			<div class="x-field x-users" ${d.option === 'restricted' ? '' : 'hidden'}><label>${tx('ADDPEOPLE')}</label>
 				<div class="x-multi">${(d.users || []).map((u) => `<label class="x-chip${sel.has(String(u.userid)) ? ' on' : ''}"><input type="checkbox" value="${esc(u.userid)}" ${sel.has(String(u.userid)) ? 'checked' : ''}>${ic('person', 'i-xs')}${esc(u.username)}</label>`).join('') || `<span class="x-muted">—</span>`}</div></div>
 		</div>`);
@@ -1473,7 +2129,7 @@
 			try {
 				const opt = $('input[name=linkoption]:checked', body).value;
 				const users = $$('.x-chip input:checked', body).map((c) => c.value);
-				const r = await api('share_save', { body: { linkoption: opt, listuser: users } });
+				const r = await api('share_save', { body: { linkoption: opt, listuser: users, askai: $('input[name=askai]', body).checked ? 'true' : 'false' } });
 				m.close();
 				setState(r.state);
 				toast(strip(t('SHARE')) + ' ✓');
@@ -1491,9 +2147,16 @@
 			title: kind === 'html' ? tx('HTML') : tx('GENERATE'),
 			icon: kind === 'html' ? fa('fa-brands fa-html5', 'color:#fc6c05') : fa('fa-brands fa-php', 'color:#777bb3'),
 			size: 'xl', body,
-			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-ok>${ic('content_copy', 'i-sm')}${tx('COPY')}</button>`,
+			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button>${kind === 'html' ? '' : `<button class="x-btn" data-zip>${ic('download', 'i-sm')}${tx('DOWNLOAD')} ZIP</button>`}<button class="x-btn x-btn-primary" data-ok>${ic('content_copy', 'i-sm')}${tx('COPY')}</button>`,
 		});
 		$('[data-ok]', m.el).addEventListener('click', () => copyText(d.code));
+		const zb = $('[data-zip]', m.el);   // 8.3: the code plus the inc folder it needs, as a zip
+		if (zb) zb.addEventListener('click', async () => {
+			let z;
+			try { busy(true, tc('GENERATE')); z = await api('package', { body: { kind: 'php' } }); } catch (e) { errToast(e); return; } finally { busy(false); }
+			if (!z.ok) { errToast(new Error(z.error || 'Could not create the zip')); return; }
+			const a = document.createElement('a'); a.href = z.download; a.download = z.zip; document.body.appendChild(a); a.click(); a.remove();
+		});
 	}
 
 	async function showPackage(kind) {
@@ -1529,7 +2192,8 @@
 		const msg = $('.x-msg', body);
 		const say = (html, ok) => { msg.innerHTML = `<div class="x-alert ${ok ? 'x-alert-success' : 'x-alert-danger'}">${ic(ok ? 'check_circle' : 'error')}<div>${html}</div></div>`; };
 		const submit = async () => {
-			if (!body.username.value.trim() || !body.mypassword.value) { say(tx('INVALIDPASSWORD')); return; }
+			if (!body.username.value.trim()) { say(tx('INVALIDPASSWORD')); return; }
+			if (!body.mypassword.value) { say(tx('INVALIDPASSWORD')); return; }
 			if (body.mypassword.value !== body.confirmpassword.value) { say(tx('PASSWORDMISMATCH')); return; }
 			const btn = $('[data-ok]', m.el);
 			setBtnBusy(btn, true);
@@ -1597,23 +2261,26 @@
 	async function showSettings() {
 		let d;
 		try { busy(true, tc('SETTINGS')); d = await api('settings'); } catch (e) { errToast(e); return; } finally { busy(false); }
+		const isAdm = !!(S.boot.user && S.boot.user.admin);   // SMTP is admin-only; AI settings are per user (8.3)
 		const prov = [['chatgpt', 'openai-icon.png', 'CHATGPT'], ['gemini', 'google-gemini-icon.png', 'GEMINI'], ['deepseek', 'deepseek-icon.png', 'DEEPSEEK']];
 		const body = h(`<form class="x-settings" autocomplete="off" novalidate>
 			<nav class="x-settings-nav" role="tablist">
 				<button type="button" class="x-nav-item active" data-pane="ai" role="tab">${ic('auto_awesome', 'i-sm')}<span class="x-nav-text">${tx('AIINTEGRATION')}</span></button>
-				<button type="button" class="x-nav-item" data-pane="smtp" role="tab">${ic('mail', 'i-sm')}<span class="x-nav-text">${tx('SMTP')}</span></button>
+				${isAdm ? `<button type="button" class="x-nav-item" data-pane="smtp" role="tab">${ic('mail', 'i-sm')}<span class="x-nav-text">${tx('SMTP')}</span></button>` : ''}
 			</nav>
 			<div class="x-settings-pane" data-pane="ai">
 				<div class="x-row x-between"><h3 class="x-h3">${tx('AIINTEGRATION')}</h3>
 					<label class="x-switch"><input type="checkbox" id="st-enable" ${d.enable ? 'checked' : ''}><span class="x-track"></span><span class="x-sr">${tx('AIINTEGRATION')}</span></label></div>
 				<div class="x-col x-ai-input" style="gap:14px" ${d.enable ? '' : 'hidden'}>
 					<div class="x-seg x-seg-lg" role="radiogroup">${prov.map(([v, img, k]) => `<label><input type="radio" name="ai-options" value="${v}" ${d.options === v ? 'checked' : ''}><span><img src="${BASE}assets/img/${img}" alt="" width="18" height="18" style="object-fit:contain">${tx(k)}</span></label>`).join('')}</div>
-					<p class="x-help" style="margin:0">${t('CHATGPT_DESC')}</p>
+					<p class="x-help x-ai-help" style="margin:0">${t('CHATGPT_DESC')}</p>
 					<div class="x-field"><label for="st-key">${tx('API_KEY')}</label>
 						<div class="x-input-group"><input class="x-input x-mono" type="password" id="st-key" name="ai-key" placeholder="sk-***" autocomplete="off">
 						<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="st-key" aria-label="Show key">${ic('visibility')}</button></div></div>
 					<div class="x-row x-between" style="padding-top:6px;border-top:1px solid var(--border)"><span style="font-weight:600">${tx('CACHE')}</span>
 						<label class="x-switch"><input type="checkbox" name="ai-cache" ${d.cache ? 'checked' : ''}><span class="x-track"></span><span class="x-sr">${tx('CACHE')}</span></label></div>
+					<div style="padding-top:10px;border-top:1px solid var(--border)">
+						<label class="x-check"><input type="checkbox" name="ai-consent" ${d.consent ? 'checked' : ''}> ${tx('AI_DATA_CONSENT', 'I agree that my data may be used to improve AI features')}</label></div>
 				</div>
 			</div>
 			<div class="x-settings-pane" data-pane="smtp" hidden>
@@ -1623,6 +2290,18 @@
 		</form>`);
 		$('#st-key', body).value = d.key || '';
 		bindEyes(body);
+		/* "Learn more" opens the guide for the selected provider (the text itself comes from CHATGPT_DESC) */
+		const AI_DOCS = { chatgpt: 'chatgpt-dashboard', gemini: 'gemini-dashboard', deepseek: 'deepseek-dashboard' };
+		const setAiDoc = () => {
+			const v = ($('[name="ai-options"]:checked', body) || {}).value;
+			$$('.x-ai-help a', body).forEach((a) => {
+				a.href = 'https://dashboardbuilder.net/' + (AI_DOCS[v] || AI_DOCS.chatgpt);
+				a.target = '_blank';
+				a.rel = 'noopener';
+			});
+		};
+		setAiDoc();
+		$$('[name="ai-options"]', body).forEach((r) => r.addEventListener('change', setAiDoc));
 		$('#st-enable', body).addEventListener('change', (e) => { $('.x-ai-input', body).hidden = !e.target.checked; });
 		$$('.x-settings-nav [data-pane]', body).forEach((b) => b.addEventListener('click', () => {
 			$$('.x-settings-nav [data-pane]', body).forEach((x) => x.classList.toggle('active', x === b));
@@ -1640,7 +2319,10 @@
 			setBtnBusy(btn, true);
 			try {
 				await api('settings_save', { body: fd });
-				S.boot.ai = Object.assign(S.boot.ai || {}, { enable: $('#st-enable', body).checked });
+				S.boot.ai = Object.assign(S.boot.ai || {}, { enable: $('#st-enable', body).checked, provider: ($('[name="ai-options"]:checked', body) || {}).value || '' });
+				S.askModel = S.boot.ai.enable && S.boot.ai.provider ? S.boot.ai.provider : null;   // 8.3: the model that was just added is selected
+				if (S.canvas) saveLayout();
+				if (S.askOpen) paintAsk();
 				m.close();
 				toast(strip(t('SAVE_CHANGES')) + ' ✓');
 			} catch (err) { errToast(err); setBtnBusy(btn, false); }
@@ -1947,7 +2629,7 @@
 			} else if (kind === 'file') {
 				const sqlite = id === 'sqlite';
 				const exts = sqlite ? ['db', 'sqlite'] : ['csv', 'xlsx', 'xls', 'pdf'];
-				const accept = sqlite ? '.db,.sqlite' : '.csv,.xlsx,.xls';
+				const accept = sqlite ? '.db,.sqlite' : '.csv,.xlsx,.xls,.pdf'; // PDF tables are read by editor_pdf_rows() on the server
 				body.insertAdjacentHTML('beforeend', `
 					<label class="x-drop">${ic('upload_file')}<span><b>${tx('CHOOSE_FILES')}</b></span><span>${tx('DRAG_DROP')}</span>
 						<span class="x-mono" style="font-size:11px">${accept.replace(/\./g, '').toUpperCase().replace(/,/g, ' · ')}</span>
@@ -2044,11 +2726,9 @@
 				const r = await api('ds_save', { body: fd });
 				setBtnBusy(btn, false);
 				if (r.connected) {
-					msg.innerHTML = `<div class="x-alert x-alert-success" style="flex-direction:column;align-items:center;text-align:center">
-						<strong>${ic('check_circle')} ${esc(strip(r.message))}</strong>
-						<button type="button" class="x-btn x-btn-success x-btn-sm" data-ok>${tx('OK')}</button></div>`;
-					$('[data-ok]', msg).addEventListener('click', () => go('/'));
-					$('[data-ok]', msg).focus();
+					toast(strip(r.message)); // same toast as "Save changes"; no extra OK step
+					go('/');
+					return;
 				} else {
 					msg.innerHTML = `<div class="x-alert x-alert-danger">${ic('error')}<div><strong>${esc(strip(r.message))}</strong>
 						${r.error ? `<div style="margin-top:4px;word-break:break-word">${esc(r.error)}</div>` : ''}
@@ -2083,9 +2763,28 @@
 	const NUM_MODELS = [['SUM', 'SUM'], ['AVG', 'AVG'], ['COUNT', 'COUNT'], ['MAX', 'MAX'], ['MIN', 'MIN'], ['VAR', 'VAR'], ['STD', 'STDEV']];
 	const DATE_MODELS = [['YEAR', 'YEAR'], ['QTR', 'QUARTER'], ['MON', 'MONTH']];
 	const MAPS = [['world', 'World'], ['usa', 'USA'], ['africa', 'Africa'], ['asia', 'Asia'], ['europe', 'Europe'], ['north america', 'North America'], ['south america', 'South America']];
-	const UNICODE = [36, 163, 165, 8364, 8377, 9888, 10004, 10060, 128308, 128994, 128993, 128276, 11088, 128077, 128078, 128200, 128201, 128202,
+	const UNICODE = [
+		36, 163, 165, 8364, 8377, 9888, 10004, 10060, 128308, 128994, 128993, 128276, 11088, 128077, 128078, 128200, 128201, 128202,
 		128295, 128736, 128187, 128221, 128100, 128101, 128337, 9993, 128197, 10145, 11014, 11015, 128679, 128640, 128161, 128214, 128681, 9989,
-		9940, 9889, 128172, 128246, 127760, 128206, 128712, 128275, 128190, 128193, 128467, 128421, 128188];
+		9940, 9889, 128172, 128246, 127760, 128206, 128712, 128275, 128190, 128193, 128467, 128421, 128188,
+		128176, 128178, 128184, 128181, 128182, 128183, 127942, 127775, 128269, 128274,
+		128272, 128204, 128205, 128218, 128225, 128226, 128227, 128229, 128230, 128173,
+
+		// Finance
+		8360, 8358, 8361, 8369, 8721,
+
+		// Analytics
+		8593, 8595, 8599, 8600, 9678, 9650, 9660,
+
+		// Business
+		9823, 9817, 9742, 9635, 9670, 9734,
+
+		// Operations
+		9881, 9878, 9992, 9744, 9636, 9638, 9986,
+
+		// Security
+		9745, 10003, 10006, 8857, 9746, 10010
+	];
 
 	const colOf = (v) => { const m = /\{col\}([^{]*)\{\/col\}/i.exec(String(v || '')); return m ? m[1] : ''; };
 	const typeLabel = (ty) => (ty === 'box' ? strip(t('BOX_PLOT', 'Box Plot')) : (CHART_TYPES.find((c) => c[0] === ty) || [ty, '', ty === 'number' || ty === 'numberchart' ? 'Number' : ty])[2]);
@@ -2152,6 +2851,7 @@
 				heatagg: ['avg', 'count'].includes(v.heatagg) ? v.heatagg : 'sum',
 				boxpoints: ['all', 'none'].includes(v.boxpoints) ? v.boxpoints : 'outliers', boxmean: v.boxmean === 'true' ? 'true' : 'false',
 				drillthrough: v.drillthrough || '', drillthrough_comprision: v.drillthrough_comprision || '==', drillthrough_page: v.drillthrough_page || '1',
+				clickaction: ['drilldown', 'filter'].includes(v.clickaction) ? v.clickaction : 'drillthrough',
 			},
 			dirty: false,
 			open: { drill: false, props: false, result: false },
@@ -2536,6 +3236,7 @@
 			if (k === 'xmodel' && NUMS.includes(inp.value) && !tr.ymodel) tr.ymodel = 'GRP';
 			if (k === 'xmodel' && tr.xmodel === 'GRP' && tr.forecast && tr.forecast !== '0') tr.forecast = '0';
 			paintAnalytics(el, tr);
+			if (k === 'xmodel' && tr === E.traces[0]) renderSide(); // Drill-down is only offered for a date grouping
 			const fc = $('[data-an="forecast"]', el);
 			if (fc && fc.value !== String(tr.forecast || '0')) fc.value = tr.forecast || '0';
 			updateChartSoon();
@@ -2682,14 +3383,33 @@
 		});
 	}
 
+	/* what a click on a bar can do: Drill-through needs a drill-through page, Drill-down needs a date grouping (YEAR / QTR / MON) on the X axis.
+	   Drill-through is the default when both exist, otherwise the one that exists. */
+	function drillClick() {
+		const choices = [];
+		if (E.d.inPage || E.d.hasPages) choices.push('drillthrough');
+		if (['YEAR', 'QTR', 'MON'].includes(E.traces[0].xmodel)) choices.push('drilldown');
+		/* 8.3 AN-04: a click on a bar / slice / point filters the other charts (category X axis only; a date axis drills down) */
+		if (['bar', 'line', 'area', 'pie', 'donut', 'stack'].includes(E.traces[0].type) && !['YEAR', 'QTR', 'MON', 'DAY'].includes(E.traces[0].xmodel)) {
+			if (!choices.length) choices.push('none');
+			choices.push('filter');
+		}
+		return { choices, cur: choices.includes(E.p.clickaction) ? E.p.clickaction : (choices[0] || 'drillthrough') };
+	}
+
 	function renderSide() {
 		const d = E.d;
 		const p = E.p;
 		const t0 = E.traces[0].type;
-		/* drill-through: shown on a page, or when the dashboard has pages */
+		/* drill-through / drill-down box. Drill-through needs a drill-through page (or a page of the dashboard), Drill-down needs a date
+		   grouping (YEAR / QTR / MON) on the X axis. With neither, the whole box is hidden. */
 		const dh = $('#st-drill');
 		if (dh) {
-			if (d.inPage || d.hasPages) {
+			const hasPg = !!(d.inPage || d.hasPages);
+			const dc = drillClick();
+			const isDrilldown = dc.cur !== 'drillthrough';
+			let drillOptsHtml = '';
+			if (hasPg) {
 				let fromSel;
 				if (d.inPage) {
 					const cols = E.result.cols && E.result.cols.length ? E.result.cols : [];
@@ -2702,14 +3422,33 @@
 				const cmp = [['==', 'EQUALTO'], ['>', 'GREATERTHAN'], ['<', 'LESSTHAN'], ['!=', 'NOTEQUALTO'], ['!>', 'NOTGREATERTHAN'], ['!<', 'NOTLESSTHAN'], ['>=', 'GREATERTHANOREQUALTO'], ['<=', 'LESSTHANOREQUALTO']];
 				const pages = [];
 				for (let n = 1; n <= (d.pages || 0); n++) pages.push(n);
-				dh.innerHTML = collapsible('st-drill-sec', tx('DRILLTHROUGH'), 'account_tree', `
+				drillOptsHtml = `<div class="st-drillthrough-opts"${isDrilldown ? ' hidden' : ''}>
 					<label class="x-row x-between"><span>${tx('ENABLE')}</span><span class="x-switch"><input type="checkbox" data-pp="drill_enable" ${p.drill_enable ? 'checked' : ''}><span class="x-track"></span></span></label>
 					${field(tx('DRILLTHROUGH_FROM'), fromSel)}
 					${d.inPage ? field(tx('DRILLTHROUGH_WHEN'), `<select class="x-select x-input-sm" data-pp="drillthrough_comprision">${cmp.map(([v2, k]) => `<option value="${esc(v2)}"${p.drillthrough_comprision === v2 ? ' selected' : ''}>${tx(k)}</option>`).join('')}</select>`)
-					: field(tx('PAGE'), `<select class="x-select x-input-sm" data-pp="drillthrough_page">${pages.map((n) => `<option value="${n}"${String(p.drillthrough_page) === String(n) ? ' selected' : ''}>${tx('PAGE')} ${n}</option>`).join('')}</select>`)}`, 'drill');
+					: field(tx('PAGE'), `<select class="x-select x-input-sm" data-pp="drillthrough_page">${pages.map((n) => `<option value="${n}"${String(p.drillthrough_page) === String(n) ? ' selected' : ''}>${tx('PAGE')} ${n}</option>`).join('')}</select>`)}
+					</div>`;
+			}
+			/* "On click" lists only what is available (no "None"): drill-through by default when it is there, else drill-down */
+			const clickLabel = { drillthrough: tx('DRILLTHROUGH', 'Drill-through'), drilldown: tx('DRILLDOWN', 'Drill-down'), filter: tx('XF_ON_CLICK', 'Filter other charts'), none: tx('XF_NONE', 'None') };
+			const clickSel = dc.choices.length
+				? field(tx('ON_CLICK', 'On click'), `<select class="x-select x-input-sm" data-pp="clickaction">${dc.choices.map((v2) => `<option value="${v2}"${v2 === dc.cur ? ' selected' : ''}>${clickLabel[v2]}</option>`).join('')}</select>`)
+				: '';
+			if (!dc.choices.length) {
+				dh.innerHTML = '';
+			} else {
+				dh.innerHTML = collapsible('st-drill-sec', tx('DRILLTHROUGH'), 'account_tree', `
+					${clickSel}
+					${drillOptsHtml}`, 'drill');
 				bindCollapse(dh);
-				$$('[data-pp]', dh).forEach((inp) => inp.addEventListener('change', () => { p[inp.dataset.pp] = inp.type === 'checkbox' ? inp.checked : inp.value; }));
-			} else dh.innerHTML = '';
+				$$('[data-pp]', dh).forEach((inp) => inp.addEventListener('change', () => {
+					p[inp.dataset.pp] = inp.type === 'checkbox' ? inp.checked : inp.value;
+					if (inp.dataset.pp === 'clickaction') {
+						const opts = $('.st-drillthrough-opts', dh);
+						if (opts) opts.hidden = inp.value !== 'drillthrough';
+					}
+				}));
+			}
 		}
 		/* properties */
 		const ph = $('#st-props');
@@ -3091,6 +3830,8 @@
 			Object.assign(body, { kpichartformula: p.kpichartformula, kpichartpar: p.kpichartpar, prefix: p.prefix, suffix: p.suffix, percentage: p.percentage ? 'on' : '', sparkline: p.sparkline ? 'on' : '' });
 			if (p.indicator) body.indicator = 'on';
 		}
+		// 8.3 DN-01: Drill-down is only kept for a date grouping of the X axis; always sent so it can be switched off
+		{ const cc = drillClick().cur; body.clickaction = cc === 'none' ? '' : cc; }
 		if (d.inPage || d.hasPages) {
 			body.drillthrough = p.drillthrough;
 			body.drillthrough_enable = p.drill_enable ? 'on' : '';
@@ -3120,6 +3861,40 @@
 			openChart(E.col);
 		} catch (err) { errToast(err); }
 	}
+
+	// 8.3 DN-01: drill-down panel swap — called by click handler in dashboard_dist.php
+	async function db_panel_drilldown(col, state, noRollback) {
+		const panel = document.querySelector(`.x-panel[data-i="${col}"]`);
+		if (!panel) return;
+		const body = panel.querySelector('.result');
+		if (!body) return;
+		try {
+			const r = await api('drilldown', {
+				body: {
+					col: col,
+					level: state.level,
+					crumbs: JSON.stringify(state.crumbs)
+				}
+			});
+			if (r && r.html) {
+				runHtml(body, r.html);
+				document.dispatchEvent(new CustomEvent('db:drilldown:done', {
+					detail: { col: col, level: state.level, crumbs: state.crumbs.slice() }
+				}));
+			}
+		} catch (err) {
+			errToast(err);
+			/* a level that cannot be drawn must not leave a blank chart behind: step back to the last level that worked */
+			if (!noRollback && state && state.crumbs && state.crumbs.length) {
+				const popped = state.crumbs.pop();
+				state.level = popped.level;
+				if (state.crumbs.length) { await db_panel_drilldown(col, state, true); ddPaintBar(col); }
+				else await ddResetServer(col);
+			}
+		}
+	}
+	// expose globally so dashboard_dist.php inline click handler can call it
+	window.db_panel_drilldown = db_panel_drilldown;
 
 	// ============================================================== theme
 	/* 7.x theme.php: active theme (7 chart colours, font, background) + gallery */
@@ -3162,10 +3937,10 @@
 		const head = isWhite(paper) ? colorshade('#ffffff', -10) : colorshade(paper, -12);
 		/* Number: box has the chart background (same as the other mini charts), text uses the first chart colour */
 		const numText = colors && colors.length && !isWhite(colors[0]) ? colors[0] : (isWhite(font) ? '#000' : font);
-		return `<div class="x-theme-card-head" style="background:${esc(head)};color:${esc(isWhite(font) ? '#0b1c30' : font)}"><span>${esc(name)}${active ? ` <span style="font-weight:400;opacity:.7">(Active)</span>` : ''}</span>
+		return `<div class="x-theme-card-head" style="background:${esc(head)};color:${esc(isWhite(font) ? '#0b1c30' : font)}"><span>${esc(name)}${active ? ` <span style="font-weight:400;opacity:.7">(${esc(strip(t('THEME_ACTIVE', 'Active')))})</span>` : ''}</span>
 				<span class="x-theme-swatches">${(colors || []).slice(0, 7).map((c) => `<i style="background:${esc(c)}"></i>`).join('')}</span></div>
 			<div class="x-theme-mini" style="background:${esc(body)}">
-				<div class="x-mini-number" style="background:${esc(paper)};color:${esc(numText)}">Number</div>
+				<div class="x-mini-number" style="background:${esc(paper)};color:${esc(numText)}">${esc(strip(t('THEME_NUMBER', 'Number')))}</div>
 				<div style="background:${esc(paper)}" id="${prefix}-pie"></div>
 				<div style="background:${esc(paper)}" id="${prefix}-area"></div>
 				<div style="background:${esc(paper)}" id="${prefix}-bar"></div>
