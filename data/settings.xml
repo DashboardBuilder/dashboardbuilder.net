@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <info>
 <key>ZWRpdGlvbj1GUkVFJmV4cGlyeT0=</key>
-<version>8.2</version>
+<version>8.3</version>
 <takeatour>true</takeatour>
 <language>en-us</language>
 <legacy/>
-<ai><enable>false</enable><options>gemini</options><key/><cache>false</cache></ai></info>
+<ai><enable>true</enable><options/><key/><cache>true</cache><ai_data_consent>true</ai_data_consent></ai></info>
