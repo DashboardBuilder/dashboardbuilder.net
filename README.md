@@ -9,9 +9,9 @@ Dashboard Builder generates PHP and Universal HTML code for your dashboard and i
 
 REQUIREMENTS
 -------------------------
-    PHP Version 7.2 or later 
+    PHP Version 8.0 or later 
     Apache 2 or later,  Nginx or any other Servcers support PHP
-    Windows 7 or later /Linux 3 or later/Ubuntu or any other platforms support Apache, Nginx etc.
+    Windows 10 or later /Linux 3 or later/Ubuntu or any other platforms support Apache, Nginx etc.
     Firefox 52, Chrome 57, IE 8, or any other Browsers support SVG
 
 
@@ -70,7 +70,7 @@ PHP CODE
  *
  * @author Diginix Technologies www.diginixtech.com
  * Support &lt;support@dashboardbuider.net&gt; - https://www.dashboardbuilder.net
- * @copyright (C) 2017 Dashboardbuilder.net
+ * @copyright (C) 2026 Dashboardbuilder.net
  * @version 2.1.0
  * @license: license.txt
  */
