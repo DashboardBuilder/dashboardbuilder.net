@@ -25,6 +25,8 @@
     "minimum-stability": "stable",
     "prefer-stable": true,
     "require": {
+        "php": ">=8.0",
+        "php-ai/php-ml": "^0.10",
         "yooper/php-text-analysis": "^1.9",
         "smalot/pdfparser": "^2.12"
     },
