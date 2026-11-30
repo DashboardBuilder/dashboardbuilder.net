@@ -1,9 +1,16 @@
 REQUIREMENTS
 -------------------------
-    PHP Version 7.1 or later
+    PHP Version 8.0 or later
     Apache 2 or later
-    Windows 7 or later /Linux 3 or later
+    Windows 10 or later /Linux 3 or later
     Firefox 52, Chrome 57, IE 8
+
+
+VERSION 8.0
+-------------------------
+    Single-page app: open http://localhost/dashboardbuilder-v80/ (screens use #/ addresses).
+    The app calls the server at api/..., dashboard and app/... (see .htaccess).
+    Apache needs mod_rewrite and "AllowOverride All" for the folder (WAMP: Apache > Apache modules > rewrite_module).
 
 
 INSTALLATION 
@@ -27,9 +34,9 @@ INTEGRATION
 2) Update include path where you place “inc/dashboard_dist.php”. (if changed)
 
 	Include(“inc/dashboard_dist.php");
-Refer 'Getting Started' section on https://www.dashboardbuilder.net/documentation for more details.
+Refer 'Getting Started' section on https://dashboardbuilder.net/documentation for more details.
 
-Refer 'Support' on https://www.dashboardbuilder.net/support for queries and support.
+Refer 'Support' on https://dashboardbuilder.net/support for queries and support.
 
 LICENSE
 -------
