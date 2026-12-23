@@ -3,8 +3,8 @@
  * Loaded by the builder, the published dashboard and Auto Visualize.
  */
 :root {
-	--f-primary: var(--primary-2, #4f46e5);
-	--f-primary-d: var(--primary, #3525cd);
+	--f-primary: var(--primary-2, #2f6fd6);
+	--f-primary-d: var(--primary, #1d5ba8);
 	--f-soft: var(--primary-soft, #eef0ff);
 	--f-surface: var(--surface, #ffffff);
 	--f-low: var(--surface-low, #f3f5fb);

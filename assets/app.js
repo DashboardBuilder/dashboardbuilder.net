@@ -88,6 +88,7 @@
 		if (res.status === 401 && data && data.login) {
 			/* cloud edition: members sign in on the cloud site */
 			if (data.redirect) { location.href = data.redirect; throw Object.assign(new Error(data.error || 'Login'), { silent: true }); }
+			if (data.blocked) S.loginNote = data.error;
 			showLogin();
 			throw Object.assign(new Error(data.error || 'Login'), { silent: true });
 		}
@@ -327,6 +328,7 @@
 		if (d.takeatour) { showTour(true); return; }
 		if (!d.loggedIn) { showLogin(); return; }
 		mountShell();
+		if (d.user && d.user.mustChange) setTimeout(showChangePass, 200);   // EN-02: a temporary password must be replaced first
 		route();
 		if (d.promo) setTimeout(() => showPromo(d.promo), 600);
 	}
@@ -358,6 +360,7 @@
 					${first ? `<div class="x-field"><label for="lg-confirm">${tx('CONFIRMPASSWORD')}</label><input class="x-input" type="password" id="lg-confirm" name="confirmpassword" autocomplete="new-password" required></div>` : ''}
 					${first ? '' : `<label class="x-check"><input type="checkbox" name="remember" value="yes" checked> ${tx('REMEMBER')}</label>`}
 					<button class="x-btn x-btn-primary x-btn-lg x-btn-block" type="submit">${ic('login')}${tx('LOGIN')}</button>
+					${(!first && S.boot && S.boot.canForgot) ? `<button type="button" class="x-btn x-btn-ghost x-btn-sm x-btn-block" data-forgot>${esc(tx('USR_FORGOT', 'Forgot password?'))}</button>` : ''}
 					<div class="x-row x-between" style="font-size:12px">
 						<span class="x-muted">Dashboard Builder ${esc(S.boot ? S.boot.version : '')}</span>
 						<button type="button" class="x-btn x-btn-ghost x-btn-xs" data-lang>${ic('language', 'i-xs')}${esc((LANGS.find((l) => l[0] === (S.boot && S.boot.language)) || LANGS[3])[1])}</button>
@@ -367,6 +370,11 @@
 		bindEyes(app);
 		const form = $('form', app);
 		$('[data-lang]', app).addEventListener('click', (e) => languageMenu(e.currentTarget));
+		const fg = $('[data-forgot]', app);
+		if (fg) fg.addEventListener('click', showForgot);
+		const rt = new URLSearchParams(location.search).get('reset');
+		if (rt && !first) setTimeout(() => showResetLink(rt), 150);
+		if (S.loginNote) { const note = S.loginNote; S.loginNote = ''; $('.x-login-msg', form).innerHTML = `<div class="x-alert x-alert-danger">${ic('error')}<div>${esc(note)}</div></div>`; }
 		form.addEventListener('submit', async (e) => {
 			e.preventDefault();
 			const msg = $('.x-login-msg', form);
@@ -405,7 +413,7 @@
 	// ============================================================== shell
 	function mountShell() {
 		const u = S.boot.user || {};
-		$('#app').innerHTML = `<div class="x-app">
+		$('#app').innerHTML = `<div class="x-app${isViewer() ? ' x-viewer' : ''}">
 			<header class="x-header">
 				<div class="x-topbar">
 					<a class="x-brand" href="#/" title="Dashboard Builder"><img src="${BASE}assets/img/logo_small.png" alt=""><span class="x-brand-name">Dashboard Builder</span></a>
@@ -417,8 +425,8 @@
 						<button class="x-btn x-btn-ghost" data-menu="window" aria-haspopup="true" aria-expanded="false">${tx('WINDOW')}</button>
 					</nav>
 					<div class="x-top-actions">
-						<button class="x-btn x-btn-ghost x-hide-sm" data-act="reset" title="${tx('RESET')}">${ic('restart_alt')}<span class="x-tool-label">${tx('RESET')}</span></button>
-						<button class="x-btn x-btn-primary" data-act="view" title="${tx('VIEW')}">${ic('visibility')}<span class="x-tool-label">${tx('VIEW')}</span></button>
+						<button class="x-btn x-ask-top" data-act="ask" title="${tx('ASK_AI', 'Ask AI')}">${ic('ask_sparkle')}<span class="x-tool-label">${tx('ASK_AI', 'Ask AI')}</span></button>
+						<button class="x-btn x-btn-ghost x-view-top" data-act="view" title="${tx('VIEW')}">${ic('visibility')}<span class="x-tool-label">${tx('VIEW')}</span></button>
 						<button class="x-btn x-btn-ghost x-icon-only" data-act="theme-mode" title="Light / Dark"></button>
 						<button class="x-btn x-btn-ghost x-icon-only ${S.boot.license.expired ? 'x-notify' : ''}" data-menu="help" aria-haspopup="true" aria-expanded="false" title="${tx('SUPPORT')}">${ic('help')}</button>
 						<button class="x-avatar" data-menu="user" aria-haspopup="true" aria-expanded="false" title="${esc(u.name)}">${esc(initials(u.name))}</button>
@@ -435,7 +443,7 @@
 			if (openMenu && openMenu.anchor === b) { closeMenu(); return; }
 			openMainMenu(b.dataset.menu, b);
 		}));
-		$('[data-act="reset"]').addEventListener('click', () => resetView());
+		$('[data-act="ask"]').addEventListener('click', () => { if (S.route !== '/') { S.askOpen = true; try { localStorage.setItem('db_ask_open', '1'); } catch (e) {} go('/'); } else toggleAsk(); });   // 8.4: Ask AI lives in the top bar
 		$('[data-act="view"]').addEventListener('click', () => go('/preview'));
 		$('[data-act="theme-mode"]').addEventListener('click', toggleTheme);
 		paintShell();
@@ -499,7 +507,6 @@
 			['/', 'dashboard', tx('DASHBOARD')],
 			['/chart/' + sel, 'insert_chart', tx('CHART_SETTINGS'), !ready],
 			['/data/' + sel, 'database', tc('DATA_SOURCE_SETTING')],
-			['/theme', 'palette', tx('THEME')],
 		];
 		const cur = S.route === '/' ? '/' : (S.route === 'chart' ? '/chart/' + S.routeParam : S.route === 'data' ? '/data/' + S.routeParam : '/' + S.route);
 		el.innerHTML = tabs.map(([path, icon, label, dis]) => {
@@ -566,13 +573,19 @@
 		const p = S.canvas && S.canvas.panels ? S.canvas.panels[S.sel] : null;
 		const inPage = !!st.page;
 		if (which === 'file') {
+			if (isViewer()) {   // EN-02: open and print only
+				menu(anchor, [
+					{ label: strip(t('OPEN')), icon: ic('folder_open'), onClick: fileOpen },
+					{ label: strip(t('PRINT')), icon: ic('print'), onClick: () => go('/preview') },
+				]);
+				return;
+			}
 			menu(anchor, [
 				{ label: strip(t('NEW')), icon: ic('note_add'), onClick: fileNew },
+				{ label: strip(t('TPL_TOOL')), icon: ic('dashboard'), onClick: () => go('/templates') },   // 8.4 MK-09
 				{ label: strip(t('OPEN')), icon: ic('folder_open'), onClick: fileOpen },
 				{ label: strip(t('SAVE')), icon: ic('save'), onClick: fileSave },
 				{ label: strip(t('SAVEAS')), icon: ic('save_as'), onClick: () => fileSaveAs() },
-				{ sep: true },
-				{ label: strip(t('AUTO_VISUALIZE')), icon: `<span style="color:#7c3aed">${ic('auto_awesome')}</span>`, onClick: () => go('/auto') },
 				{ sep: true },
 				{ label: strip(t('CLEAR_DATA')), icon: ic('backspace'), onClick: fileClearData },
 				{ sep: true },
@@ -582,21 +595,29 @@
 			menu(anchor, [
 				{ label: strip(t('PANEL')), icon: ic('add_chart'), onClick: addPanel },
 				{ label: strip(t('ADDDATA')), icon: ic('database'), onClick: () => go('/data/' + (S.sel || 0)) },
+				{ label: strip(t('DP_TOOL')), icon: ic('table_chart'), onClick: () => showProfile() },   // 8.4 DP-01
 				{ label: strip(t('CHART_SETTINGS')), icon: ic('insert_chart'), disabled: !panelReady(p), onClick: () => go('/chart/' + (S.sel || 0)) },
 				{ label: strip(t('THEME')), icon: ic('palette'), onClick: () => go('/theme') },
 				{ sep: true },
 				{ label: strip(t('FILTERLABEL')), icon: ic('filter_alt'), check: !!S.filterOpen, onClick: toggleFilter },
+				{ label: strip(t('AI02_SHORT', 'Insights')), icon: ic('lightbulb'), check: window.DBInsights ? window.DBInsights.isOpen() : !!S.insightsOpen, onClick: toggleInsights },
 				{ label: strip(t('SCN_MENU')), icon: ic('tune'), check: !(S.canvas && S.canvas.scenario && S.canvas.scenario.enabled === false), onClick: toggleWhatif },
 				{ label: strip(t('ADD_PAGE')), icon: ic('add_box'), disabled: inPage, onClick: addPage },
 			]);
 		} else if (which === 'publish') {
+			/* 8.4 sprint 5: the cloud edition publishes by Share, HTML code and PowerPoint only (no take-away PHP, WordPress, Laravel, Joomla, Docker) */
+			const onPrem = !S.boot.cloud;
 			menu(anchor, [
 				{ label: strip(t('SHARE')), icon: ic('share'), onClick: showShare },
-				{ label: strip(t('GENERATE')), icon: fa('fa-brands fa-php', 'width:18px;text-align:center;color:#777bb3'), onClick: () => showCode('php') },
+				...(onPrem ? [{ label: strip(t('GENERATE')), icon: fa('fa-brands fa-php', 'width:18px;text-align:center;color:#777bb3'), onClick: () => showCode('php') }] : []),
 				{ label: strip(t('HTML')), icon: fa('fa-brands fa-html5', 'width:18px;text-align:center;color:#fc6c05'), onClick: () => showCode('html') },
-				{ label: strip(t('WPPLUGIN')), icon: fa('fa-brands fa-wordpress', 'width:18px;text-align:center;color:#207196'), onClick: () => showPackage('wp') },
-				{ label: strip(t('LARAVEL')), icon: fa('fa-brands fa-laravel', 'width:18px;text-align:center;color:#EB4E43'), onClick: () => showPackage('laravel') },
-				{ label: strip(t('JOOMLA')), icon: fa('fa-brands fa-joomla', 'width:18px;text-align:center;color:#f44336'), onClick: () => showPackage('joomla') },
+				{ label: strip(t('PPT_MENU', 'PowerPoint')), icon: fa('fa-solid fa-file-powerpoint', 'width:18px;text-align:center;color:#d24726'), onClick: pptExport },   // 8.4 sprint 5 / IN-03
+				...(onPrem ? [
+					{ label: strip(t('WPPLUGIN')), icon: fa('fa-brands fa-wordpress', 'width:18px;text-align:center;color:#207196'), onClick: () => showPackage('wp') },
+					{ label: strip(t('LARAVEL')), icon: fa('fa-brands fa-laravel', 'width:18px;text-align:center;color:#EB4E43'), onClick: () => showPackage('laravel') },
+					{ label: strip(t('JOOMLA')), icon: fa('fa-brands fa-joomla', 'width:18px;text-align:center;color:#f44336'), onClick: () => showPackage('joomla') },
+					...(S.boot.docker ? [{ label: strip(t('DOCKER', 'Docker')), icon: fa('fa-brands fa-docker', 'width:18px;text-align:center;color:#2496ed'), onClick: () => showPackage('docker') }] : []),   // 8.4 IN-08: Enterprise, on-premises, admin
+				] : []),
 			]);
 		} else if (which === 'window') {
 			const items = [
@@ -633,12 +654,12 @@
 		} else if (which === 'user') {
 			const u = S.boot.user;
 			menu(anchor, [
-				{ html: `<div style="display:flex;flex-direction:column"><b>${esc(u.name)}</b><span class="x-muted" style="font-size:11px">${u.admin ? 'Administrator' : (S.boot.cloud ? 'Member #' : 'User #') + esc(u.id)}</span></div>`, static: true, icon: `<span class="x-avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(u.name))}</span>` },
+				{ html: `<div style="display:flex;flex-direction:column"><b>${esc(u.name)}</b><span class="x-muted" style="font-size:11px">${u.admin ? 'Administrator' : u.role === 'viewer' ? 'Viewer' : (S.boot.cloud ? 'Member #' : 'User #') + esc(u.id)}</span></div>`, static: true, icon: `<span class="x-avatar" style="width:28px;height:28px;font-size:11px">${esc(initials(u.name))}</span>` },
 				{ sep: true },
 				...(S.boot.cloud ? [] : [   // cloud: users and passwords are managed on the cloud site
-					{ label: strip(t('ADDUSER')), icon: ic('person_add'), disabled: !S.boot.canAddUser, onClick: showAddUser },
+					...(S.boot.canAddUser ? [{ label: tx('USR_USERS', 'Users'), icon: ic('person'), onClick: showUsers }] : []),
 					{ label: strip(t('CHANGEPASS')), icon: ic('key'), onClick: showChangePass },
-					{ label: strip(t('SETTINGS')), icon: ic('settings'), disabled: !S.boot.canSettings, onClick: showSettings },
+					...(isViewer() ? [] : [{ label: strip(t('SETTINGS')), icon: ic('settings'), disabled: !S.boot.canSettings, onClick: showSettings }]),
 					{ sep: true },
 				]),
 				S.boot.cloud   // cloud: no Logout, members go back to the cloud control panel
@@ -692,14 +713,15 @@
 		const name = parts[0] || '';
 		const main = $('#x-main');
 		if (!main) { mountShell(); return route(); }
+		if (isViewer() && name !== 'preview') { location.hash = '#/preview'; return; }   // EN-02: a viewer only opens and filters
 		closeMenu();
 		/* the preview / auto visualize sheets float above the current screen */
-		if (name === 'preview' || name === 'auto') {
-			if (!S.sheetFrom) S.sheetFrom = (lastHash && !/^#\/(preview|auto)/.test(lastHash)) ? lastHash : '#/';
+		if (name === 'preview' || name === 'auto' || name === 'templates') {
+			if (!S.sheetFrom) S.sheetFrom = (lastHash && !/^#\/(preview|auto|templates)/.test(lastHash)) ? lastHash : '#/';
 			lastHash = location.hash;
 			$$('.x-sheet').forEach((s) => s.remove());
 			if (!main.children.length) { S.route = '/'; showAside(true); paintTabs(); openCanvas(); }
-			if (name === 'preview') openPreview(); else openAuto();
+			if (name === 'preview') openPreview(); else if (name === 'templates') openTemplates(); else openAuto();
 			return;
 		}
 		if ($('.x-sheet') && S.sheetFrom && (location.hash || '#/') === S.sheetFrom && main.children.length && !S.sheetReload) {
@@ -781,10 +803,11 @@
 				<button class="x-tool" data-t="data" title="${tx('ADDDATA')}">${ic('database')}<span class="x-tool-label">${tx('ADDDATA')}</span></button>
 				<button class="x-tool" data-t="chart" title="${tx('CHART_SETTINGS')}">${ic('insert_chart')}<span class="x-tool-label">${tx('CHART_SETTINGS')}</span></button>
 				<button class="x-tool" data-t="theme" title="${tx('THEME')}">${ic('palette')}<span class="x-tool-label">${tx('THEME')}</span></button>
+				<button class="x-tool" data-t="templates" title="${tx('TPL_GALLERY')}">${ic('dashboard')}<span class="x-tool-label">${tx('TPL_TOOL')}</span></button>
 				<button class="x-tool" data-t="filter" title="${tx('FILTERLABEL')}">${ic('filter_alt')}<span class="x-tool-label">${tx('FILTERLABEL')}</span>${ic('toggle_off', 'x-filter-toggle')}</button>
+				<button class="x-tool" data-t="insights" title="${tx('AI02_TITLE', 'Key Insights')}">${ic('lightbulb')}<span class="x-tool-label">${tx('AI02_SHORT', 'Insights')}</span></button>
 				<span class="x-sep"></span>
-				<button class="x-tool" data-t="ask" title="${tx('ASK_AI', 'Ask AI')}">${ic('ask_sparkle')}<span class="x-tool-label">${tx('ASK_AI', 'Ask AI')}</span></button>
-				<button class="x-tool ai" data-t="auto" title="${tx('AUTO_VISUALIZE')}">${ic('auto_awesome')}<span class="x-tool-label">${tx('AUTO_VISUALIZE')}</span></button>
+				<button class="x-tool" data-t="reset" title="${tx('RESET')}">${ic('restart_alt')}<span class="x-tool-label">${tx('RESET')}</span></button>
 				<button class="x-tool" data-t="share" title="${tx('SHARE')}">${ic('share')}<span class="x-tool-label opt">${tx('SHARE')}</span></button>
 				<span class="x-grow"></span>
 				<button class="x-btn x-btn-success x-btn-sm" data-t="sample">${ic('dataset', 'i-sm')}${tx('SAMPLE_DATA')}</button>
@@ -797,8 +820,8 @@
 		const actions = {
 			new: fileNew, open: fileOpen, save: fileSave, add: addPanel,
 			data: () => go('/data/' + (S.sel || 0)), chart: () => go('/chart/' + (S.sel || 0)), theme: () => go('/theme'),
-			filter: toggleFilter, ask: toggleAsk, auto: () => go('/auto'), share: showShare,
-			sample: loadSample,
+			filter: toggleFilter, insights: toggleInsights, reset: () => resetView(), share: showShare,
+			sample: loadSample, templates: () => go('/templates'),
 		};
 		$$('[data-t]', main).forEach((b) => b.addEventListener('click', () => actions[b.dataset.t] && actions[b.dataset.t]()));
 		paintAsk();
@@ -818,12 +841,15 @@
 			if (S.sel >= d.panels.length) S.sel = 0;
 			S.filterOpen = d.filter.state === 'show';
 			S.askAll = !!d.filter.smartquery_all;
+			S.filterAll = !!d.filter.filter_all;   // 8.4: whole-dashboard filter (follow-up to AN-04)
+			S.insightsOpen = d.filter.insights === 'show';   // 8.4 (BUG-03)
 			if (d.filter.ask_model) S.askModel = d.filter.ask_model;
 			if (d.filter.ask_mode) S.askMode = d.filter.ask_mode;
 			if (d.filter.ask_tables !== undefined) { S.askTables = d.filter.ask_tables ? d.filter.ask_tables.split('|') : []; S.askTablesSet = true; }   // the dashboard keeps the ticked tables: a new or another dashboard starts with its own
 			else if (!S.askMode) S.askMode = d.panels.some((p) => p.type) ? 'query' : 'chart';   // a blank dashboard starts with Create a Chart
 			if (S.askOpen) { paintAsk(); askTablesRefresh(); }   // a new or another dashboard: the table icon follows its database at once
 			renderCanvas();
+			applyInsightsState();   // 8.4 (BUG-03)
 			paintXfBar();
 			scnGhost();
 		} catch (e) {
@@ -878,6 +904,7 @@
 			details.append(el);
 			bottom = Math.max(bottom, r.top + r.height);
 		});
+		canvasBottom = bottom;
 		details.style.height = Math.max(bottom + 60, window.innerHeight - 240) + 'px';
 		/* the chart scripts write into the filter bar (#filteridshow ...), so it is built first */
 		renderFilterBar();
@@ -890,9 +917,57 @@
 		});
 		relayoutAll();
 		runFilterScripts();
+		positionInsightsPanel();
 		selectPanel(S.sel, true);
 		paintAside();
 	}
+
+	// 8.4 sprint 4 / AI-02: the Key Insights panel is part of the shared, once-per-page block
+	// inc/dashboard_dist.php emits (see that file - #inc_modal/#db-insights-panel/DBInsights/DB85 all live
+	// there, outside the builder's own markup, because it's the only lib file an export bundles). On this
+	// page it's emitted into a persistent #engine container that sits outside #details entirely (a sibling of
+	// #app, never touched by renderCanvas's innerHTML wipe above) - so every render, this reparents it into
+	// #details as a full-width (12-col) block below the lowest panel, and keeps #details tall enough to show
+	// it whether it's collapsed (closed) or expanded with bullets. insightsPanelEl is cached because once
+	// reparented, the next details.innerHTML='' wipe would otherwise delete it for good (getElementById can't
+	// find it again - it would no longer be attached anywhere reachable from a fresh query).
+	let insightsPanelEl = null;
+	let canvasBottom = 0;
+	// Measures the real rendered bottom of everything already in #details, rather than trusting
+	// canvasBottom (the sum of each panel's own pre-layout rect, panelRect()/r.top+r.height) - a panel can
+	// render taller than its own declared box (an injected per-chart filter/range-slider widget, a legend,
+	// a breadcrumb bar) with overflow:visible, in which case canvasBottom undershoots and this panel ends up
+	// placed too high, overlapping - and, being on top with a full-width absolutely-positioned box, blocking
+	// clicks/drags on whatever it covers (this is what made a chart's own date/number filter sliders
+	// undraggable in testing: the insights panel was sitting over them, not a bug in the sliders themselves).
+	// Walking every descendant's own getBoundingClientRect() catches that overflow; canvasBottom is kept only
+	// as a floor for an edge case (nothing else in #details yet).
+	function measuredCanvasBottom(details) {
+		const was = insightsPanelEl ? insightsPanelEl.style.display : '';
+		if (insightsPanelEl) insightsPanelEl.style.display = 'none';
+		const dTop = details.getBoundingClientRect().top;
+		let bottom = canvasBottom;
+		details.querySelectorAll('*').forEach((el) => {
+			const r = el.getBoundingClientRect();
+			if (!r.width && !r.height) return;
+			bottom = Math.max(bottom, r.bottom - dTop);
+		});
+		if (insightsPanelEl) insightsPanelEl.style.display = was;
+		return bottom;
+	}
+	function positionInsightsPanel() {
+		const details = $('#details');
+		if (!details) return;
+		if (!insightsPanelEl) insightsPanelEl = document.getElementById('db-insights-panel');
+		if (!insightsPanelEl) return;   // dashboard_dist.php's shared block hasn't run yet; a later render picks it up
+		if (insightsPanelEl.parentElement !== details) details.appendChild(insightsPanelEl);
+		const top = measuredCanvasBottom(details) + 24;
+		Object.assign(insightsPanelEl.style, { position: 'absolute', left: '0', top: top + 'px', width: '100%' });
+		const closed = insightsPanelEl.classList.contains('db-ins-hidden');
+		const extra = closed ? 56 : Math.max(insightsPanelEl.offsetHeight || 0, 90);
+		details.style.height = Math.max(parseFloat(details.style.height) || 0, top + extra + 40) + 'px';
+	}
+	window.addEventListener('db-insights-resized', positionInsightsPanel);
 
 	function buildPanel(p) {
 		const st = p.status || {};
@@ -931,8 +1006,11 @@
 				<b>${ready ? tx('CHART_SETTINGS') : tx('ADDDATA')}</b>
 				<small>${ready ? tx('SELECT_X_Y') : tx('HOW_CONNECT_YOUR_DATA')}</small>
 				<button class="x-btn x-btn-sm" type="button">${ic(ready ? 'insert_chart' : 'database', 'i-sm')}${ready ? tx('CHART_SETTINGS') : tx('ADDDATA')}</button>
+				${(p.i === 0 && S.canvas && S.canvas.panels.length === 1 && !ready) ? `<button class="x-btn x-btn-sm x-btn-primary" type="button" data-tpl>${ic('dashboard', 'i-sm')}${tx('TPL_TOOL')}</button>` : ''}
 			</div>`);
 			empty.addEventListener('click', () => go(ready ? '/chart/' + p.i : '/data/' + p.i));
+			const tb = $('[data-tpl]', empty);
+			if (tb) tb.addEventListener('click', (e) => { e.stopPropagation(); go('/templates'); });   // 8.4 MK-09: a blank dashboard offers the template gallery
 			body.append(empty);
 		}
 		const head = $('.x-panel-head', el);
@@ -1132,6 +1210,10 @@
 			left: 0, top: ps.length ? Math.round(bottom + GAP) : 0, width: 4, height: 450, html: '', empty: true, failed: false,
 		};
 		p.height = blankMaxHeight(p.top);
+		/* 8.4 sprint 5: the new panel takes the data connection of the first panel, so it opens in Chart Settings, not in Add Data */
+		if (p.i > 0) {
+			try { const r = await api('panel_add', { body: { i: p.i } }); if (r && r.status) p.status = r.status; } catch (e) { /* keeps the Add Data state */ }
+		}
 		ps.push(p);
 		const el = buildPanel(p);
 		const r = panelRect(p, S.colSize || canvasColSize());
@@ -1173,6 +1255,34 @@
 		S.filterOpen = !S.filterOpen;
 		paintFilterToggle();
 		saveLayout();
+	}
+
+	// 8.4 sprint 4 / AI-02: the Insights button just toggles the panel inc/dashboard_dist.php already emits
+	// (see that file for why the panel itself isn't built here, and positionInsightsPanel() above for how it
+	// ends up placed inside #details) - window.DBInsights is defined there too, so this is a thin wrapper that
+	// also keeps the toolbar button's own on/off icon in sync and re-measures the panel's height when it
+	// opens/closes (its content, and therefore its height, changes when it's opened).
+	function toggleInsights() {
+		if (S.route !== '/') { go('/'); return; }
+		if (window.DBInsights) { window.DBInsights.toggle(); S.insightsOpen = window.DBInsights.isOpen(); } else { S.insightsOpen = !S.insightsOpen; }
+		paintInsightsToggle();
+		positionInsightsPanel();
+		api('layout_save', { body: { insights: S.insightsOpen ? 'show' : 'hide' } }).catch(errToast);   // 8.4 (BUG-03): kept with the dashboard
+	}
+
+	/* 8.4 (BUG-03): a canvas load starts the Insights engine closed; open it again when the dashboard was saved with it on */
+	function applyInsightsState() {
+		if (!S.insightsOpen || !window.DBInsights || window.DBInsights.isOpen()) { paintInsightsToggle(); return; }
+		window.DBInsights.toggle(true);
+		paintInsightsToggle();
+		positionInsightsPanel();
+	}
+
+	function paintInsightsToggle() {
+		const tgl = $('.x-toolbar [data-t="insights"]');
+		if (!tgl) return;
+		const openNow = window.DBInsights ? window.DBInsights.isOpen() : !!S.insightsOpen;
+		tgl.classList.toggle('active', openNow);
 	}
 
 	/* what-if analysis on / off for this dashboard (Edit menu); off also clears the sliders and the exports leave it out */
@@ -1222,7 +1332,7 @@
 
 	function askModels() {
 		const ai = (S.boot && S.boot.ai) || {};
-		const names = { chatgpt: 'OpenAI', gemini: 'Gemini', deepseek: 'DeepSeek' };
+		const names = { chatgpt: 'OpenAI', gemini: 'Gemini', deepseek: 'DeepSeek', openrouter: 'OpenRouter' };
 		const list = [{ id: 'vizora', label: 'Vizora' }];
 		if (ai.enable && ai.provider) list.push({ id: ai.provider, label: names[ai.provider] || ai.provider });
 		return list;   // real models only; "Add model" is added to the drop-down in paintAsk()
@@ -1246,7 +1356,7 @@
 	function paintAsk() {
 		const main = $('#x-main');
 		if (!main) return;
-		const tgl = $('.x-toolbar [data-t="ask"]', main);
+		const tgl = $('.x-ask-top');
 		if (tgl) {
 			tgl.classList.toggle('active', !!S.askOpen);
 		}
@@ -1581,21 +1691,39 @@
 	}
 
 	/* 7.x col.php filter bar: date / number / list filters + Smart Query */
+	/* 8.4: "Apply Globally" for the normal filter bar (follow-up to AN-04). Styled and behaves like the toolbar's own
+	   Filter button (.x-tool, toggle_on/toggle_off, .active = var(--surface-2) bg): a pill with a label and a toggle
+	   icon only — no separate funnel icon on this one, the filter bar already has its own just to the left. */
+	function filterAllBox() {
+		return `<button type="button" class="x-tool x-filter-all${S.filterAll ? ' active' : ''}" data-filter="all" title="${tx('FILTER_ALL', 'Apply Globally')}"><span class="x-tool-label">${tx('FILTER_ALL', 'Apply Globally')}</span>${ic(S.filterAll ? 'toggle_on' : 'toggle_off', 'x-filter-toggle')}</button>`;
+	}
+	async function filterAllSend(on) {
+		try {
+			await api('layout_save', { body: { filter_all: on ? 'true' : 'false' } });
+			S.filterAll = on;
+			await loadCanvas(true);
+		} catch (e) { errToast(e); }
+	}
+
 	function renderFilterBar() {
 		const bar = $('#showhide-filterid');
 		const d = S.canvas;
 		paintFilterToggle();
+		paintInsightsToggle();   // the DBInsights engine (inc/dashboard_dist.php) re-inits fresh, closed, on every canvas reload
 		if (!bar || !d) return;
 		const spans = '<span id="defaultfilterid" class="x-filter-spans"><span id="datefilteridshow"></span><span id="numberfilteridshow"></span><span id="filteridshow"></span></span>';
 		if (!d.filter.found) {
-			bar.innerHTML = `${ic('filter_alt_off', 'x-filter-ico')}<span>${tx('NO_FILTER')} <a href="https://dashboardbuilder.net/apply-filter-to-a-chart" target="_blank" rel="noopener">${tx('HOWTO_APPLY_FILTER')}</a></span><span hidden>${spans}</span>`;
+			bar.innerHTML = `${ic('filter_alt_off', 'x-filter-ico')}${filterAllBox()}<span>${tx('NO_FILTER')} <a href="https://dashboardbuilder.net/apply-filter-to-a-chart" target="_blank" rel="noopener">${tx('HOWTO_APPLY_FILTER')}</a></span><span hidden>${spans}</span>`;
+			$('[data-filter="all"]', bar).addEventListener('click', () => filterAllSend(!S.filterAll));
 			paintScenario(bar);
 			return;
 		}
 		bar.innerHTML = `${ic('filter_alt', 'x-filter-ico')}
+			${filterAllBox()}
 			${spans}
 			<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" type="button" data-refresh title="${tx('RESET')}">${ic('refresh', 'i-sm')}</button>`;
 		$('[data-refresh]', bar).addEventListener('click', () => loadCanvas(true));
+		$('[data-filter="all"]', bar).addEventListener('click', () => filterAllSend(!S.filterAll));
 		paintScenario(bar);
 	}
 
@@ -1603,6 +1731,42 @@
 	/* One slider per measure used by the charts (-50% to +100%). The server scales that measure in every chart that uses it
 	   (nothing is saved; a normal reload starts again). The section folds up and down inside the filter bar. */
 	S.scnOpen = false;
+	// 8.4: the what-if box can be dragged by its pill; the place is kept in the browser (localStorage db_scn_pos, shared with the preview and exports); double-click puts it back. Same code as db_scn_drag_js() in inc/dashboard_dist.php
+	window.dbScnDrag = window.dbScnDrag || function (box, head) {
+		if (!box || !head || box.getAttribute('data-drag')) { return; }
+		box.setAttribute('data-drag', '1');
+		var K = 'db_scn_pos', sx = 0, sy = 0, ox = 0, oy = 0, moved = false, down = false;
+		function place(x, y) {
+			var w = box.offsetWidth || 200, h = box.offsetHeight || 36, vw = window.innerWidth, vh = window.innerHeight;
+			x = Math.max(4, Math.min(vw - w - 4, x)); y = Math.max(4, Math.min(vh - h - 4, y));
+			box.style.left = x + 'px'; box.style.top = y + 'px'; box.style.bottom = 'auto'; box.style.right = 'auto';
+			box.classList.toggle('scn-down', y < vh / 2); box.classList.toggle('scn-right', x + 310 > vw);
+		}
+		function load() { var p = null; try { p = JSON.parse(localStorage.getItem(K) || 'null'); } catch (e) {} if (p && isFinite(p.x) && isFinite(p.y)) { place(p.x, p.y); } }
+		function onR() { if (!document.documentElement.contains(box)) { window.removeEventListener('resize', onR); return; } load(); }
+		head.style.touchAction = 'none';
+		head.addEventListener('pointerdown', function (e) {
+			if (e.button !== 0) { return; }
+			var r = box.getBoundingClientRect(); sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top; moved = false; down = true;
+			try { head.setPointerCapture(e.pointerId); } catch (x) {}
+		});
+		head.addEventListener('pointermove', function (e) {
+			if (!down) { return; }
+			var dx = e.clientX - sx, dy = e.clientY - sy;
+			if (!moved && Math.abs(dx) + Math.abs(dy) < 5) { return; }
+			moved = true; box.classList.add('scn-drag'); place(ox + dx, oy + dy);
+		});
+		function up() {
+			if (!down) { return; }
+			down = false; box.classList.remove('scn-drag');
+			if (moved) { var r = box.getBoundingClientRect(); try { localStorage.setItem(K, JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) })); } catch (e) {} }
+		}
+		head.addEventListener('pointerup', up); head.addEventListener('pointercancel', up);
+		box.addEventListener('click', function (e) { if (moved && head.contains(e.target)) { e.stopPropagation(); e.preventDefault(); moved = false; } }, true);   // the click that ends a drag does not open or close the box
+		head.addEventListener('dblclick', function () { try { localStorage.removeItem(K); } catch (e) {} box.style.left = box.style.top = box.style.bottom = box.style.right = ''; box.classList.remove('scn-down', 'scn-right'); });
+		window.addEventListener('resize', onR);
+		load();
+	};
 	function paintScenario(bar) {
 		const host = (bar && bar.parentNode) || bar;   // floats at the bottom-left of the page, so it does not live inside the (possibly hidden) filter bar
 		$$('.x-scn', host).forEach((o) => o.remove());
@@ -1619,6 +1783,7 @@
 			}).join('')}<button type="button" class="x-btn x-btn-ghost x-btn-sm" data-scn-reset>${ic('restart_alt', 'i-sm')}${esc(t('SCN_RESET', 'Reset scenario'))}</button></div></div>`;
 		host.appendChild(wrap);
 		$('.x-scn-head', wrap).addEventListener('click', () => { S.scnOpen = !S.scnOpen; wrap.classList.toggle('open', S.scnOpen); const h = $('.x-scn-head', wrap); h.setAttribute('aria-expanded', S.scnOpen ? 'true' : 'false'); $$('svg', h).pop().outerHTML = ic(S.scnOpen ? 'expand_less' : 'expand_more', 'i-sm'); });
+		window.dbScnDrag(wrap, $('.x-scn-head', wrap));
 		let timer = 0;
 		$$('input[data-scn]', wrap).forEach((r) => {
 			const out = r.nextElementSibling;
@@ -1667,21 +1832,59 @@
 		globalEval(d.scripts.NF0);
 		globalEval(d.scripts.NF);
 		if (window.jQuery && jQuery.fn.selectpicker) { try { jQuery('#filteridshow .selectpicker').selectpicker(); } catch (e) {} }
-		if (d.scripts.DF && window.DateRangePicker && $('#datetimerange-input1')) {
-			try {
-				const fn = new Function('start', 'end', d.scripts.DF);
-				new DateRangePicker('datetimerange-input1', {
-					timePicker: false, alwaysShowCalendars: true,
-					ranges: {
-						[strip(t('TODAY'))]: [moment().startOf('day'), moment().endOf('day')],
-						[strip(t('YESTERDAY'))]: [moment().subtract(1, 'days').startOf('day'), moment().subtract(1, 'days').endOf('day')],
-						[strip(t('LAST7DAYS'))]: [moment().subtract(6, 'days').startOf('day'), moment().endOf('day')],
-						[strip(t('THISMONTH'))]: [moment().startOf('month').startOf('day'), moment().endOf('month').endOf('day')],
-					},
-					locale: { direction: document.documentElement.dir, format: 'YYYY-MM-DD', applyLabel: strip(t('APPLY')), cancelLabel: strip(t('CANCEL')), customRangeLabel: strip(t('CUSTOMRANGE')) },
-				}, function (start, end) { fn(start, end); });
-			} catch (e) { console.warn(e); }
+		if (window.DateRangePicker && $('#datetimerange-input1')) {
+			try { paintDateRange(d.daterange || {}); } catch (e) { console.warn(e); }
 		}
+	}
+
+	/* 8.4 AN-09: the date picker of the filter bar sets a range (and a Day / Week / Month / Quarter / Year grouping) for every chart with a date axis.
+	   The server keeps it for the session and applies it to the rows and to the date grouping; the canvas is then drawn again. */
+	S.dr = { range: '', group: '' };
+	const DR_GROUPS = [['', 'DR_AUTO'], ['DAY', 'DR_DAY'], ['WEEK', 'DR_WEEK'], ['MON', 'DR_MONTH'], ['QTR', 'DR_QUARTER'], ['YEAR', 'DR_YEAR']];
+	async function drSend(range, group) {
+		try {
+			const r = await api('daterange', { body: { range: range || '', group: group || '' } });
+			S.dr = { range: (r.daterange && r.daterange.range) || '', group: (r.daterange && r.daterange.group) || '' };
+			await loadCanvas(false, true);
+		} catch (e) { errToast(e); }
+	}
+	function paintDateRange(cur) {
+		S.dr = { range: cur.range || '', group: cur.group || '' };
+		const inp = $('#datetimerange-input1');
+		const fmt = (m) => m.format('YYYY-MM-DD');
+		const m0 = moment().startOf('day'), m1 = moment().endOf('day');
+		const opts = {
+			timePicker: false, alwaysShowCalendars: true,
+			ranges: {
+				[strip(t('DR_ALLTIME'))]: [moment('1900-01-01'), moment().add(50, 'years')],
+				[strip(t('TODAY'))]: [m0.clone(), m1.clone()],
+				[strip(t('YESTERDAY'))]: [moment().subtract(1, 'days').startOf('day'), moment().subtract(1, 'days').endOf('day')],
+				[strip(t('LAST7DAYS'))]: [moment().subtract(6, 'days').startOf('day'), m1.clone()],
+				[strip(t('DR_LAST30'))]: [moment().subtract(29, 'days').startOf('day'), m1.clone()],
+				[strip(t('THISMONTH'))]: [moment().startOf('month'), moment().endOf('month')],
+				[strip(t('DR_THISQTR'))]: [moment().startOf('quarter'), moment().endOf('quarter')],
+				[strip(t('DR_THISYEAR'))]: [moment().startOf('year'), moment().endOf('year')],
+				[strip(t('DR_LASTYEAR'))]: [moment().subtract(1, 'years').startOf('year'), moment().subtract(1, 'years').endOf('year')],
+			},
+			locale: { direction: document.documentElement.dir, format: 'YYYY-MM-DD', applyLabel: strip(t('APPLY')), cancelLabel: strip(t('CANCEL')), customRangeLabel: strip(t('CUSTOMRANGE')) },
+		};
+		const mm = /^(\d{4}-\d{2}-\d{2})?_(\d{4}-\d{2}-\d{2})?$/.exec(S.dr.range);
+		if (mm && mm[1] && mm[2]) { opts.startDate = moment(mm[1]); opts.endDate = moment(mm[2]); }
+		new DateRangePicker('datetimerange-input1', opts, function (start, end) {
+			const all = start.year() < 1950;
+			drSend(all ? '' : fmt(start) + '_' + fmt(end), S.dr.group);
+		});
+		inp.placeholder = strip(t('DR_ALLTIME'));
+		if (!(mm && mm[1] && mm[2])) inp.value = '';
+		if ($('#dr-group')) return;
+		const sel = document.createElement('select');
+		sel.id = 'dr-group';
+		sel.className = 'x-select x-input-sm';
+		sel.title = strip(t('DR_BY'));
+		sel.style.cssText = 'margin-inline-start:6px;width:auto';
+		sel.innerHTML = DR_GROUPS.map(([v, k]) => `<option value="${v}"${S.dr.group === v ? ' selected' : ''}>${v ? esc(strip(t('DR_BY'))) + ': ' : ''}${esc(strip(t(k)))}</option>`).join('');
+		sel.addEventListener('change', () => drSend(S.dr.range, sel.value));
+		inp.insertAdjacentElement('afterend', sel);
 	}
 
 	/* 7.x col.php: Smart Query answers come from the published dashboard.
@@ -1800,7 +2003,6 @@
 				${layers || `<div class="x-help" style="padding:4px 8px">${tx('HOW_CONNECT_YOUR_DATA')}</div>`}
 			</div>
 			<div class="x-aside-foot">
-				<button class="x-nav-item" data-go="/auto" title="${tx('AUTO_VISUALIZE')}">${ic('auto_awesome', 'i-sm')}<span class="x-nav-text">${tx('AUTO_VISUALIZE')}</span></button>
 				<a class="x-nav-item" href="https://dashboardbuilder.net/documentation" target="_blank" rel="noopener" title="${tx('DOCUMENTAION')}">${ic('menu_book', 'i-sm')}<span class="x-nav-text">${tx('DOCUMENTAION')}</span></a>
 				<button class="x-nav-item" data-tour title="${tx('TAKE_A_TOUR')}">${ic('explore', 'i-sm')}<span class="x-nav-text">${tx('TAKE_A_TOUR')}</span></button>
 			</div>`;
@@ -1822,7 +2024,6 @@
 		});
 		const ap = $('[data-addpage]', a); if (ap) ap.addEventListener('click', addPage);
 		$('[data-addpanel]', a).addEventListener('click', addPanel);
-		$('[data-go="/auto"]', a).addEventListener('click', () => go('/auto'));
 		$('[data-tour]', a).addEventListener('click', () => showTour(false));
 		$('[data-act="aside"]', a).addEventListener('click', (e) => { e.stopPropagation(); toggleAside(); });
 		$('[data-opn]', a).addEventListener('click', addPage);   // collapsed rail: the drill-through icon adds a drill-through page
@@ -1969,12 +2170,14 @@
 	/* after the working dashboard changed (new / open / sample) */
 	function afterFileChange(st) {
 		setState(st);
+		if (isViewer()) { $$('.x-sheet').forEach((s) => s.remove()); openPreview(); return; }   // EN-02: a viewer stays on the read-only view
 		S.sel = 0;
 		S.askMsgs = [];   // a different dashboard: the Ask AI conversation starts again
 		S.askLast = null;
 		S.askModel = null; S.askMode = null; S.askEx = null;   // the new dashboard brings its own Ask AI choices
 		if (S.askOpen && typeof paintAskMsgs === 'function') paintAskMsgs();
 		if (S.route === '/') loadCanvas(true); else go('/');
+		[400, 1300].forEach((ms) => setTimeout(() => window.dispatchEvent(new Event('resize')), ms));   // the charts re-fit once the dialog has closed (a first KPI could keep a narrow, shifted plot)
 	}
 
 	async function fileNew() {
@@ -2092,6 +2295,345 @@
 		} catch (e) { errToast(e); } finally { busy(false); }
 	}
 
+
+	// ============================================================ shared source step (8.4): Connect your data and Profile data
+	const SRC_EXT = ['csv', 'xlsx', 'xls', 'pdf'];
+	const srcExtOf = (n) => String(n || '').split('.').pop().toLowerCase();
+	const srcIcon = (n) => ic(srcExtOf(n) === 'pdf' ? 'picture_as_pdf' : 'table_chart', 'i-sm');
+	/* the step bar at the top of both dialogs: 1 Source, 2 ... */
+	function srcSteps(cur, labels) {
+		return `<ol class="x-src-steps" aria-label="${esc(strip(t('TPL_STEPS', 'Steps')))}">${labels.map((l, i) => `<li class="${i + 1 === cur ? 'on' : (i + 1 < cur ? 'done' : '')}"${i + 1 === cur ? ' aria-current="step"' : ''}><b>${i + 1}</b><span>${esc(l)}</span></li>`).join('')}</ol>`;
+	}
+	/* st: { mode:'file'|'db', files:[{file,ext}], up:File|null, sel:'', tables:null|[...], tname:'', chosen:[], note:'', connect:false }
+	   The same drag and drop area, file list and table chips for both dialogs. onMode() / onConnect() let the caller react. */
+	function srcPick(host, st, cb) {
+		cb = cb || {};
+		const S = (k, fb) => esc(strip(t(k, fb)));
+		const files = (st.files || []).filter((f) => SRC_EXT.includes(f.ext));
+		const picked = st.up ? st.up.name : st.sel;
+		host.innerHTML = `<div class="x-src-seg" role="group" aria-label="${S('TPL_STEP_FILE')}">
+				<button type="button" data-m="file" aria-pressed="${st.mode === 'file'}" class="${st.mode === 'file' ? 'on' : ''}">${ic('upload_file', 'i-sm')}${S('TPL_SRC_FILE')}</button>
+				<button type="button" data-m="db" aria-pressed="${st.mode === 'db'}" class="${st.mode === 'db' ? 'on' : ''}">${ic('database', 'i-sm')}${S('TPL_SRC_DB')}</button></div>
+			${st.mode === 'file' ? `<label class="x-src-drop" tabindex="0">${ic('upload_file')}<b>${S('CHOOSE_FILES')}</b><span>${S('DRAG_DROP')}</span><small>${S('SRC_FORMATS', 'CSV, Excel or PDF')}</small><input type="file" accept=".csv,.xlsx,.xls,.pdf" data-up></label>
+				${picked ? `<div class="x-src-picked">${srcIcon(picked)}<span>${esc(picked)}</span><button type="button" class="x-btn x-btn-ghost x-icon-only x-btn-sm" data-clear aria-label="${S('SRC_CLEAR', 'Clear')}">${ic('close', 'i-sm')}</button></div>` : ''}
+				${files.length ? `<div class="x-src-list-head"><span>${S('TPL_YOUR_FILES')}</span><input type="search" class="x-input x-input-sm" data-q placeholder="${S('SRC_SEARCH', 'Search files')}" aria-label="${S('SRC_SEARCH', 'Search files')}"></div>
+				<div class="x-src-list" role="listbox">${files.map((f) => `<button type="button" role="option" class="x-src-file${!st.up && st.sel === f.file ? ' on' : ''}" data-f="${esc(f.file)}" aria-selected="${!st.up && st.sel === f.file}">${srcIcon(f.file)}<span>${esc(f.file)}</span><em>${esc(f.ext)}</em></button>`).join('')}</div>` : ''}`
+			: `<p class="x-src-note">${esc(st.note || strip(t('TPL_DB_USING')))}</p>
+				${st.connect ? `<button class="x-btn x-btn-primary" type="button" data-conn>${ic('database', 'i-sm')}${S('TPL_DB_CONNECT')}</button>` : ''}
+				${st.tables ? `<div class="x-src-list-head"><span>${S('TPL_DB_TABLES')}${st.tname ? ' · ' + esc(st.tname) : ''}</span><button type="button" class="x-btn x-btn-ghost x-btn-sm" data-all>${S('SRC_SELECT_ALL', 'Select all')}</button></div>
+				<div class="x-src-tables">${st.tables.map((n) => `<label class="x-src-table"><input type="checkbox" value="${esc(n)}"${st.chosen.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('')}</div>` : ''}`}`;
+		$$('[data-m]', host).forEach((b) => b.addEventListener('click', () => { if (st.mode === b.dataset.m) return; st.mode = b.dataset.m; st.tables = null; st.chosen = []; st.note = ''; st.connect = false; srcPick(host, st, cb); cb.onMode && cb.onMode(); }));
+		const up = $('[data-up]', host), drop = $('.x-src-drop', host);
+		const take = (f) => { if (!f) return; if (!SRC_EXT.includes(srcExtOf(f.name))) { errToast(new Error(strip(t('INVALID_FILE', 'Invalid file')))); return; } st.up = f; st.sel = ''; srcPick(host, st, cb); };
+		if (up) up.addEventListener('change', () => take(up.files[0]));
+		if (drop) {
+			['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
+			['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
+			drop.addEventListener('drop', (e) => take(e.dataTransfer && e.dataTransfer.files[0]));
+			drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); up.click(); } });
+		}
+		const clr = $('[data-clear]', host); if (clr) clr.addEventListener('click', () => { st.up = null; st.sel = ''; srcPick(host, st, cb); });
+		$$('.x-src-file', host).forEach((b) => b.addEventListener('click', () => { st.sel = b.dataset.f; st.up = null; srcPick(host, st, cb); }));
+		const q = $('[data-q]', host); if (q) q.addEventListener('input', () => { const v = q.value.toLowerCase(); $$('.x-src-file', host).forEach((b) => { b.hidden = !!v && !b.dataset.f.toLowerCase().includes(v); }); });
+		$$('.x-src-table input', host).forEach((c) => c.addEventListener('change', () => { st.chosen = $$('.x-src-table input:checked', host).map((x) => x.value); }));
+		const all = $('[data-all]', host); if (all) all.addEventListener('click', () => { const on = st.chosen.length < st.tables.length; st.chosen = on ? st.tables.slice() : []; $$('.x-src-table input', host).forEach((c) => { c.checked = on; }); });
+		const cn = $('[data-conn]', host); if (cn) cn.addEventListener('click', (e) => cb.onConnect && cb.onConnect(e));
+	}
+
+	// ============================================================ data profile (8.4 DP-01)
+	/* Edit > Profile data: what a file or a database table holds, column by column */
+	async function showProfile() {
+		let files = [];
+		try { files = (await api('ds_files')).files; } catch (e) { errToast(e); return; }
+		const body = h('<div class="x-src-body"></div>');
+		const m = modal({ title: strip(t('DP_TOOL')), icon: ic('table_chart'), size: 'lg', body, foot: '' });
+		const foot = m.foot;
+		const S = (k) => strip(t(k));
+		const st = { mode: 'file', files, up: null, sel: '', tables: null, tname: '', chosen: [], note: '', connect: false };
+		const steps = (n) => srcSteps(n, [S('SRC_STEP_SOURCE'), S('DP_RUN')]);
+		const pick = () => {
+			body.innerHTML = `${steps(1)}<p class="x-src-intro">${esc(S('DP_INTRO'))}</p><div data-host></div>`;
+			srcPick($('[data-host]', body), st);
+			foot.innerHTML = `<button class="x-btn" data-close>${tx('CLOSE')}</button><button class="x-btn x-btn-primary" data-go>${ic('table_chart', 'i-sm')}${esc(S('DP_RUN'))}</button>`;
+			$('[data-close]', foot).addEventListener('click', () => m.close());
+			$('[data-go]', foot).addEventListener('click', async (e) => {
+				if (st.mode === 'file' && !st.sel && !st.up) { errToast(new Error(S('TPL_NO_FILE'))); return; }
+				if (st.mode === 'db' && st.tables && !st.chosen.length) { errToast(new Error(S('TPL_DB_PICK'))); return; }
+				const fd = new FormData(); fd.append('mode', st.mode);
+				if (st.mode === 'db') { fd.append('dp_tables', '1'); if (st.chosen.length) fd.append('tables', JSON.stringify(st.chosen)); }
+				else if (st.up) fd.append('fileToUpload', st.up); else fd.append('selectedfile', st.sel);
+				setBtnBusy(e.currentTarget, true);
+				try {
+					const r = await api('data_profile', { body: fd });
+					if (st.mode === 'db' && r.connected === false) { st.note = S('TPL_DB_NONE'); pick(); return; }
+					if (st.mode === 'db' && r.tables) { st.tables = r.tables; st.tname = r.name || ''; pick(); return; }
+					show(r);
+				} catch (err) { setBtnBusy(e.currentTarget, false); errToast(err); }
+			});
+		};
+		const fmt = (v) => (typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 4 }) : esc(v));
+		const kind = { date: S('TPL_K_DATE'), number: S('TPL_K_NUMBER'), string: S('TPL_K_TEXT') };
+		const kindIc = { date: ic('event', 'i-sm'), number: '#', string: 'Aa' };
+		const flagTx = { empty: 'DP_F_EMPTY', constant: 'DP_F_CONST', unique: 'DP_F_UNIQUE', highmissing: 'DP_F_HIGH', mixed: 'DP_F_MIXED' };
+		const colRow = (c, p) => {
+			const pct = p.profiled ? Math.round((c.missing / p.profiled) * 1000) / 10 : 0;
+			let det = '';
+			if (c.type === 'number' && c.min !== undefined) det = `<span><i>${esc(S('DP_MIN'))}</i> ${fmt(c.min)}</span><span><i>${esc(S('DP_MAX'))}</i> ${fmt(c.max)}</span><span><i>${esc(S('AVERAGE'))}</i> ${fmt(c.avg)}</span><span><i>${esc(S('DP_MEDIAN'))}</i> ${fmt(c.median)}</span>`;
+			else if (c.type === 'date' && c.min !== undefined) det = `<span>${esc(c.min)} → ${esc(c.max)}</span>`;
+			else if (c.top) det = c.top.map((x) => `<span>${esc(x[0].length > 22 ? x[0].slice(0, 22) + '…' : x[0])} <i>${x[1]}</i></span>`).join('');
+			const fl = (c.flags || []).map((f) => `<em class="x-prof-flag${f === 'highmissing' || f === 'empty' || f === 'mixed' ? ' warn' : ''}">${esc(S(flagTx[f]))}</em>`).join('');
+			return `<div class="x-prof-row"><div class="x-prof-name"><span class="x-prof-type" title="${esc(kind[c.type] || c.type)}">${kindIc[c.type] || 'Aa'}</span><b>${esc(c.name)}</b>${fl}</div>
+				<div class="x-prof-miss" title="${esc(S('DP_MISSING'))}: ${c.missing} (${pct}%)"><div><i style="width:${Math.min(100, pct)}%" class="${pct >= 30 ? 'warn' : ''}"></i></div><small>${pct}%</small></div>
+				<div class="x-prof-dist" title="${esc(S('DP_DISTINCT'))}">${c.distinct.toLocaleString()}<small>${esc(S('DP_DISTINCT'))}</small></div>
+				<div class="x-prof-det">${det}</div></div>`;
+		};
+		const card = (label, val, warn) => `<div class="x-prof-card${warn ? ' warn' : ''}"><small>${esc(label)}</small><b>${val}</b></div>`;
+		const mini = (p) => `<div class="x-prof-scroll"><table class="x-table"><thead><tr>${p.names.map((n) => `<th>${esc(n)}</th>`).join('')}</tr></thead><tbody>${p.sample.map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+		const show = (r) => {
+			body.innerHTML = steps(2) + r.profiles.map((p) => `<section class="x-prof"><h3>${esc(r.name)}${p.table ? ` <span>· ${esc(p.table)}</span>` : ''}</h3>
+				<div class="x-prof-cards">${card(S('DP_ROWS'), fmt(p.rows))}${card(S('DP_COLUMNS'), p.columns)}${card(S('DP_COMPLETE'), p.complete + '%', p.complete < 90)}${card(S('DP_DUPS'), fmt(p.duplicates), p.duplicates > 0)}</div>
+				${p.sampled ? `<p class="x-src-note">${esc(S('DP_SAMPLED').replace('{n}', p.profiled.toLocaleString()).replace('{m}', p.rows.toLocaleString()))}</p>` : ''}
+				<div class="x-prof-cols">${p.cols.map((c) => colRow(c, p)).join('')}</div>
+				${p.duplicates && p.dupExample.length ? `<h4>${esc(S('DP_DUP_EX'))}</h4><div class="x-prof-scroll"><table class="x-table"><tbody>${p.dupExample.map((row) => `<tr>${row.map((v) => `<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : ''}
+				<h4>${esc(S('DP_SAMPLE'))}</h4>${mini(p)}</section>`).join('');
+			foot.innerHTML = `<button class="x-btn" data-back>${tx('TPL_BACK')}</button><button class="x-btn x-btn-primary" data-close>${tx('CLOSE')}</button>`;
+			$('[data-back]', foot).addEventListener('click', () => pick());
+			$('[data-close]', foot).addEventListener('click', () => m.close());
+		};
+		pick();
+	}
+
+	// ============================================================ templates (8.4 MK-09)
+	/* a small drawing of one panel (KPI tile, line, area, bars or donut) from the template's own sample numbers */
+	function tplMini(p) {
+		const v = p.v.map(Number), n = v.length, c = p.c || '#5046b8';
+		const mx = Math.max(...v, 1), mn = Math.min(...v, 0);
+		const W = 100, H = 60;
+		const y = (x) => H - 6 - ((x - mn) / ((mx - mn) || 1)) * (H - 14);
+		let g = '';
+		if (p.t === 'kpichart') {
+			const pts = v.map((x, i) => (n > 1 ? (i / (n - 1)) * W : 0) + ',' + (H - 4 - ((x - mn) / ((mx - mn) || 1)) * 16)).join(' ');
+			const kv = p.f === 'COUNT' ? n : (p.f === 'AVG' ? v.reduce((a, b) => a + b, 0) / n : p.f === 'MAX' ? mx : p.f === 'MIN' ? Math.min(...v) : v.reduce((a, b) => a + b, 0));
+			return `<div class="x-tpl-kpi"><small>${esc(p.title)}</small><b>${esc(p.pre)}${esc(kv.toLocaleString(undefined, { maximumFractionDigits: 1, notation: kv >= 100000 ? 'compact' : 'standard' }))}${esc(p.suf)}</b><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`;
+		}
+		if (p.t === 'donut') {
+			const tot = v.reduce((a, b) => a + b, 0) || 1, cols = ['#5046b8', '#1d9e75', '#378add', '#d4537e', '#e0a030', '#7f77dd'];
+			let a0 = -Math.PI / 2;
+			v.forEach((x, i) => {
+				const a1 = a0 + (x / tot) * Math.PI * 2, big = a1 - a0 > Math.PI ? 1 : 0;
+				const pt = (a, r) => (50 + r * Math.cos(a)).toFixed(2) + ',' + (30 + r * Math.sin(a)).toFixed(2);
+				g += `<path d="M${pt(a0, 26)} A26 26 0 ${big} 1 ${pt(a1, 26)} L${pt(a1, 15)} A15 15 0 ${big} 0 ${pt(a0, 15)}Z" fill="${cols[i % cols.length]}"/>`;
+				a0 = a1;
+			});
+		} else if (p.t === 'stack' && p.ex && p.ex.series) {
+			const S = p.ex.series, K = (p.l || []).length || 1, bw = (W - 8) / K, cols = ['#5046b8', '#7f77dd', '#1d9e75', '#378add', '#e0a030'];
+			const tots = (p.l || []).map((_, k) => S.reduce((a, s2) => a + Number(s2[1][k] || 0), 0)), top = Math.max(...tots, 1);
+			(p.l || []).forEach((_, k) => { let yb = H - 4; S.forEach((s2, si) => { const h2 = (Number(s2[1][k] || 0) / top) * (H - 12); yb -= h2; g += `<rect x="${4 + k * bw + bw * .15}" y="${yb}" width="${bw * .7}" height="${Math.max(.5, h2)}" fill="${cols[si % cols.length]}"/>`; }); });
+		} else if (p.t === 'box') {
+			const grp = {}; (p.l || []).forEach((k, i) => { (grp[k] = grp[k] || []).push(Number(v[i])); });
+			const ks = Object.keys(grp), all = v, hi = Math.max(...all, 1), K = ks.length || 1, bw = (W - 8) / K;
+			const q = (a, f) => { const i = (a.length - 1) * f, lo = Math.floor(i); return a[lo] + (a[Math.min(lo + 1, a.length - 1)] - a[lo]) * (i - lo); };
+			const yy = (x) => H - 5 - (x / hi) * (H - 12);
+			ks.forEach((k, i) => { const a = grp[k].sort((x1, x2) => x1 - x2), cx = 4 + i * bw + bw / 2, w2 = bw * .55;
+				g += `<line x1="${cx}" x2="${cx}" y1="${yy(a[a.length - 1])}" y2="${yy(a[0])}" stroke="${c}" stroke-width="1" vector-effect="non-scaling-stroke"/><rect x="${cx - w2 / 2}" y="${yy(q(a, .75))}" width="${w2}" height="${Math.max(1.5, yy(q(a, .25)) - yy(q(a, .75)))}" fill="${c}" opacity=".45" stroke="${c}" vector-effect="non-scaling-stroke"/><line x1="${cx - w2 / 2}" x2="${cx + w2 / 2}" y1="${yy(q(a, .5))}" y2="${yy(q(a, .5))}" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke"/>`; });
+		} else if (p.t === 'pareto') {
+			const bw = (W - 8) / n, tot = v.reduce((a, b) => a + b, 0) || 1; let cum = 0; const pts = [];
+			v.forEach((x, i) => { const bh = Math.max(2, (x / mx) * (H - 14)); g += `<rect x="${4 + i * bw + bw * .15}" y="${H - 4 - bh}" width="${bw * .7}" height="${bh}" rx="1" fill="${c}"/>`; cum += x; pts.push((4 + i * bw + bw / 2) + ',' + (H - 4 - (cum / tot) * (H - 12))); });
+			g += `<polyline points="${pts.join(' ')}" fill="none" stroke="#d4537e" stroke-width="1.6" vector-effect="non-scaling-stroke"/>`;
+		} else if (p.t === 'histogram') {
+			const bins = (p.ex && p.ex.bins) || 6, lo = Math.min(...v), hi2 = Math.max(...v), st = ((hi2 - lo) || 1) / bins, cnt = new Array(bins).fill(0);
+			v.forEach((x) => { cnt[Math.min(bins - 1, Math.floor((x - lo) / st))]++; });
+			const cm = Math.max(...cnt, 1), bw = (W - 8) / bins;
+			cnt.forEach((k, i) => { const bh = Math.max(1, (k / cm) * (H - 10)); g += `<rect x="${4 + i * bw + 1}" y="${H - 4 - bh}" width="${bw - 2}" height="${bh}" fill="${c}"/>`; });
+		} else if (p.t === 'bubble' && p.ex && p.ex.xs) {
+			const xs = p.ex.xs.map(Number), sz = p.ex.sz.map(Number), xm = Math.max(...xs, 1), sm = Math.max(...sz, 1), cols = ['#5046b8', '#1d9e75', '#378add', '#d4537e', '#e0a030'];
+			xs.forEach((x, i) => { g += `<circle cx="${8 + (x / xm) * (W - 22)}" cy="${y(v[i])}" r="${3 + Math.sqrt(sz[i] / sm) * 8}" fill="${cols[i % cols.length]}" opacity=".6"/>`; });
+		} else if (p.t === 'heatmap' && p.ex && p.ex.l2) {
+			const xs = [...new Set(p.l)], ys = [...new Set(p.ex.l2)], cw = (W - 8) / xs.length, rh = (H - 8) / ys.length, lo = Math.min(...v), hi3 = Math.max(...v);
+			v.forEach((x, i) => { const t2 = (x - lo) / ((hi3 - lo) || 1); g += `<rect x="${4 + xs.indexOf(p.l[i]) * cw + .8}" y="${4 + ys.indexOf(p.ex.l2[i]) * rh + .8}" width="${cw - 1.6}" height="${rh - 1.6}" rx="1.5" fill="${c}" opacity="${(.15 + t2 * .85).toFixed(2)}"/>`; });
+		} else if (p.t === 'charttable' && p.ex && p.ex.cols) {
+			const C = p.ex.cols, rows = (C[0][1] || []).length, cw = (W - 8) / C.length, rh = (H - 8) / (rows + 1);
+			g += `<rect x="4" y="4" width="${W - 8}" height="${rh}" fill="${c}" opacity=".85"/>`;
+			for (let r = 0; r < rows; r++) { if (r % 2) g += `<rect x="4" y="${4 + (r + 1) * rh}" width="${W - 8}" height="${rh}" fill="${c}" opacity=".08"/>`; C.forEach((col, k) => { g += `<rect x="${4 + k * cw + 2}" y="${4 + (r + 1) * rh + rh * .3}" width="${cw * (k ? .5 : .75)}" height="${rh * .35}" rx=".8" fill="#888" opacity=".45"/>`; }); }
+		} else if (p.t === 'bar') {
+			const bw = (W - 8) / n;
+			v.forEach((x, i) => {
+				if (p.o === 'h') { const rh = (H - 8) / n; g += `<rect x="4" y="${4 + i * rh + 1.5}" width="${Math.max(2, (x / mx) * (W - 10))}" height="${Math.max(2, rh - 3)}" rx="1.5" fill="${c}"/>`; }
+				else { const bh = Math.max(2, (x / mx) * (H - 10)); g += `<rect x="${4 + i * bw + bw * .15}" y="${H - 4 - bh}" width="${bw * .7}" height="${bh}" rx="1.5" fill="${c}"/>`; }
+			});
+		} else {
+			const pts = v.map((x, i) => ((n > 1 ? (i / (n - 1)) * (W - 8) : 0) + 4) + ',' + y(x));
+			if (p.t === 'area') g += `<polygon points="4,${H - 4} ${pts.join(' ')} ${W - 4},${H - 4}" fill="${c}" opacity=".22"/>`;
+			g += `<polyline points="${pts.join(' ')}" fill="none" stroke="${c}" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+		}
+		return `<div class="x-tpl-chart"><small>${esc(p.title)}</small><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${g}</svg></div>`;
+	}
+
+	/* the whole dashboard as boxes placed on the 12 column grid (heights scaled down) */
+	function tplLayout(t, scale, wide) {
+		const bottom = Math.max(...t.panels.map((p) => p.top + p.h));
+		if (wide) return `<div class="x-tpl-canvas x-tpl-wide">${t.panels.map((p) =>
+			`<div class="x-tpl-box" style="left:${(p.col / 12) * 100}%;width:${(p.w / 12) * 100}%;top:${(p.top / bottom) * 100}%;height:${(p.h / bottom) * 100}%"><div>${tplMini(p)}</div></div>`).join('')}</div>`;
+		return `<div class="x-tpl-canvas" style="height:${Math.round(bottom * scale)}px">${t.panels.map((p) =>
+			`<div class="x-tpl-box" style="left:${(p.col / 12) * 100}%;width:${(p.w / 12) * 100}%;top:${Math.round(p.top * scale)}px;height:${Math.round(p.h * scale)}px"><div>${tplMini(p)}</div></div>`).join('')}</div>`;
+	}
+
+
+	/* 8.4 MK-09 "Connect your data": a file or the database of the dashboard, then match the template's fields to its columns; the server builds the charts with the Ask AI readers */
+	async function tplConnect(tp, hasWork, opts) {
+		opts = opts || {};
+		let files = [];
+		try { files = (await api('ds_files')).files; } catch (e) { errToast(e); return; }
+		const body = h('<div class="x-src-body"></div>');
+		const m = modal({ title: esc(tp.name) + ' · ' + tx('TPL_CONNECT'), icon: ic('dashboard'), size: 'lg', body, foot: '' });
+		const foot = m.foot;
+		let prep = null, mode = 'file', chosen = [];
+		const form = (extra) => {
+			const fd = new FormData(); fd.append('id', tp.id); fd.append('mode', mode);
+			if (mode === 'db') { fd.append('dp_tables', '1'); if (chosen.length) fd.append('tables', JSON.stringify(chosen)); }   // always ask for the tables, even when a panel already has a query
+			else if (prep && prep.up) fd.append('fileToUpload', prep.up); else if (prep) fd.append('selectedfile', prep.sel);
+			Object.keys(extra || {}).forEach((k) => fd.append(k, extra[k]));
+			return fd;
+		};
+		const st = { mode, files, up: null, sel: '', tables: null, tname: '', chosen: [], note: '', connect: false };
+		const stepsBar = (n) => srcSteps(n, [strip(t('SRC_STEP_SOURCE')), strip(t('TPL_STEP_MAP'))]);
+		const step1 = (note) => {
+			st.mode = mode; st.up = prep && prep.up ? prep.up : null; st.sel = prep && prep.sel ? prep.sel : st.sel; st.chosen = chosen;
+			if (prep && prep.tables) { st.tables = prep.tables; st.tname = prep.name || ''; }
+			if (note) { st.note = note; st.connect = true; }
+			body.innerHTML = `${stepsBar(1)}<p class="x-src-intro">${tx('TPL_STEP_FILE')}. ${tx('SRC_INTRO')}</p><div data-host></div>`;
+			srcPick($('[data-host]', body), st, {
+				onMode: () => { mode = st.mode; prep = null; chosen = []; },
+				onConnect: async (e) => {   // no database yet: the template is placed on the canvas and the data source screen of its first chart opens
+					if (hasWork && !(await confirmBox(esc(strip(t('TPL_REPLACE'))), { title: tx('TPL_CONNECT'), icon: ic('dashboard'), ok: tx('CONFIRM_YES') }))) return;
+					setBtnBusy(e.currentTarget, true);
+					try { const r = await api('template_load', { body: { id: tp.id } }); m.close(); afterFileChange(r.state); closeSheet(false); location.hash = '#/data/0'; toast(strip(t('TPL_DB_THEN'))); } catch (err) { setBtnBusy(e.currentTarget, false); errToast(err); }
+				},
+			});
+			foot.innerHTML = `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-next>${tx('TPL_NEXT')}</button>`;
+			$('[data-close]', foot).addEventListener('click', () => m.close());
+			$('[data-next]', foot).addEventListener('click', async (e) => {
+				mode = st.mode;
+				if (mode === 'file') {
+					if (!st.sel && !st.up) { errToast(new Error(strip(t('TPL_NO_FILE', 'Choose a file first.')))); return; }
+					prep = { up: st.up || null, sel: st.sel };
+				} else if (st.tables) { chosen = st.chosen.slice(); if (!chosen.length) { errToast(new Error(strip(t('TPL_DB_PICK')))); return; } }
+				setBtnBusy(e.currentTarget, true);
+				try {
+					const r = await api('template_prepare', { body: form() });
+					if (mode === 'db' && r.connected === false) { prep = null; step1(strip(t('TPL_DB_NONE'))); return; }
+					if (mode === 'db' && r.tables) { prep = { tables: r.tables, name: r.name }; setBtnBusy(e.currentTarget, false); step1(); return; }
+					prep = Object.assign(prep || {}, r); step2();
+				} catch (err) { setBtnBusy(e.currentTarget, false); errToast(err); }
+			});
+		};
+		const step2 = () => {
+			const kindName = { date: strip(t('TPL_K_DATE', 'date')), number: strip(t('TPL_K_NUMBER', 'number')), text: strip(t('TPL_K_TEXT', 'text')) };
+			const typeKind = { date: 'date', number: 'number', string: 'text' };
+			body.innerHTML = `${stepsBar(2)}<p class="x-src-intro"><b>${esc(prep.file)}</b> · ${tx('TPL_MAP_HELP')}</p>
+				<div class="x-tpl-map">${prep.fields.map((f) => `<label class="x-tpl-maprow"><span><b>${esc(f.label)}</b><small>${esc(kindName[f.kind])}</small></span>
+					<select class="x-select" data-k="${f.key}"><option value="">${esc(strip(t('TPL_NOT_MAPPED')))}</option>${prep.cols.filter((c) => typeKind[c.type] === f.kind && !c.blank && !(f.kind === 'number' && (c.id || c.year) && f.guess !== c.name)).map((c) => `<option value="${esc(c.name)}"${f.guess === c.name ? ' selected' : ''}>${c.table ? esc(c.table) + ' · ' : ''}${esc(c.col)}${c.sample ? ' (' + esc(c.sample) + ')' : ''}</option>`).join('')}</select></label>`).join('')}</div>
+				<p class="x-src-note" data-count></p>`;
+			foot.innerHTML = `<button class="x-btn" data-back>${tx('TPL_BACK')}</button><button class="x-btn x-btn-primary" data-go>${tx('TPL_CREATE')}</button>`;
+			const refresh = () => {
+				const map = {};
+				$$('select[data-k]', body).forEach((sl) => { if (sl.value) map[sl.dataset.k] = sl.value; });
+				const miss = prep.fields.length - Object.keys(map).length;
+				$('[data-count]', body).textContent = strip(t('TPL_MAPPED_N')).replace('{n}', Object.keys(map).length).replace('{m}', prep.fields.length) + (miss ? '. ' + strip(t('TPL_FILL_N')).replace('{n}', miss) : '');
+				return map;
+			};
+			$$('select[data-k]', body).forEach((sl) => sl.addEventListener('change', refresh));
+			refresh();
+			$('[data-back]', foot).addEventListener('click', () => step1());
+			$('[data-go]', foot).addEventListener('click', async (e) => {
+				const map = refresh();
+				if (hasWork && !opts.auto && !(await confirmBox(esc(strip(t('TPL_REPLACE'))), { title: tx('TPL_CONNECT'), icon: ic('dashboard'), ok: tx('CONFIRM_YES') }))) return;
+				setBtnBusy(e.currentTarget, true);
+				try {
+					const r = await api('template_connect', { body: form({ map: JSON.stringify(map) }) });
+					m.close();
+					afterFileChange(r.state);
+					closeSheet(false);
+					toast(strip(t('TPL_CREATED')).replace('{n}', r.charts) + (r.filled ? ' ' + strip(t('TPL_FILLED')).replace('{n}', r.filled) : '') + (r.skipped ? ' ' + strip(t('TPL_SKIPPED')).replace('{n}', r.skipped) : ''));
+				} catch (err) { setBtnBusy(e.currentTarget, false); errToast(err); }
+			});
+		};
+		if (opts.auto) {   // a source was just connected on a template dashboard: go straight on (tables, then the field matching)
+			mode = opts.mode; body.innerHTML = '<div class="x-empty" style="padding:50px 0"><div class="x-spinner"></div></div>';
+			try {
+				if (mode === 'file') prep = { up: null, sel: opts.file };
+				const r = await api('template_prepare', { body: form() });
+				if (mode === 'db' && r.tables) { prep = { tables: r.tables, name: r.name }; step1(); return; }
+				prep = Object.assign(prep || {}, r); step2();
+			} catch (e) { errToast(e); step1(); }
+		} else step1();
+	}
+
+	/* a source was connected on the data source screen: when a template is waiting for data, its Connect your data steps open */
+	async function tplAfterConnect(mode, file) {
+		try {
+			const r = await api('templates');
+			if (!r.pending) return;
+			const tp = r.templates.find((x) => x.id === r.pending && !x.locked);
+			if (tp) await tplConnect(tp, true, { auto: true, mode, file });
+		} catch (e) { /* the connection itself worked; the steps are optional */ }
+	}
+
+	async function openTemplates() {
+		const sheet = h(`<div class="x-sheet" role="dialog" aria-modal="true" aria-label="${tx('TPL_GALLERY')}">
+			<div class="x-sheet-head">
+				<h2>${ic('dashboard')}<span data-a="title">${tx('TPL_GALLERY')}</span></h2>
+				<div class="x-row" style="gap:6px"><button class="x-btn x-btn-sm" data-a="close">${ic('close', 'i-sm')}${tx('CLOSE')}</button></div>
+			</div>
+			<div class="x-tpl-body"><div class="x-empty" style="padding-top:80px"><div class="x-spinner"></div></div></div>
+		</div>`);
+		const body = $('.x-tpl-body', sheet);
+		$('[data-a="close"]', sheet).addEventListener('click', () => closeSheet(false));
+		sheet.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(false); });
+		document.body.append(sheet);
+		document.body.classList.add('x-lock');
+		let list = [];
+		try { list = (await api('templates')).templates; } catch (e) { errToast(e); closeSheet(false); return; }
+		const shown = list.filter((t) => !t.locked);   // the free edition sees only the templates made from free chart types
+		const gallery = () => {
+			$('[data-a="title"]', sheet).textContent = strip(t('TPL_GALLERY'));
+			body.innerHTML = '';
+			body.append(h(`<div class="x-tpl-wrap"><p class="x-muted" style="margin:0 0 16px">${tx('TPL_NOTE')}</p>
+				<div class="x-tpl-grid">${shown.map((t) => `<button type="button" class="x-tpl-card" data-id="${t.id}"><div class="x-tpl-thumb">${tplLayout(t, .16)}</div><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></button>`).join('')}</div>
+				${shown.length < list.length ? `<p class="x-muted" style="margin:16px 0 0;font-size:12px">${tx('TPL_FREE_NOTE')}</p>` : ''}</div>`));
+			$$('.x-tpl-card', body).forEach((b) => b.addEventListener('click', () => detail(shown.find((t) => t.id === b.dataset.id))));
+		};
+		const detail = (tp) => {
+			$('[data-a="title"]', sheet).textContent = tp.name;
+			body.innerHTML = '';
+			const view = h(`<div class="x-tpl-wrap">
+				<div class="x-row" style="gap:10px;margin-bottom:14px;flex-wrap:wrap">
+					<button type="button" class="x-btn x-btn-ghost x-btn-sm" data-a="back">${ic('arrow_back', 'i-sm')}${tx('TPL_GALLERY')}</button>
+					<span class="x-badge warn">${tx('TPL_SAMPLE')}</span>
+					<span class="x-muted" style="font-size:13px">${esc(tp.desc)}</span>
+					<span class="x-grow"></span>
+					<button type="button" class="x-btn" data-a="connect">${tx('TPL_CONNECT')}</button>
+					<button type="button" class="x-btn x-btn-primary" data-a="use">${tx('TPL_USE')}</button>
+				</div>
+				<div class="x-tpl-full">${tplLayout(tp, .5, true)}</div></div>`);
+			body.append(view);
+			$('[data-a="back"]', view).addEventListener('click', gallery);
+			$('[data-a="connect"]', view).addEventListener('click', () => tplConnect(tp, S.canvas && S.canvas.panels && S.canvas.panels.some((p) => p.type)));
+			$('[data-a="use"]', view).addEventListener('click', async (e) => {
+				const hasWork = S.canvas && S.canvas.panels && S.canvas.panels.some((p) => p.type);
+				if (hasWork && !(await confirmBox(esc(strip(t('TPL_REPLACE'))), { title: tx('TPL_GALLERY'), icon: ic('dashboard'), ok: tx('CONFIRM_YES') }))) return;
+				const btn = e.currentTarget;
+				setBtnBusy(btn, true);
+				try {
+					const r = await api('template_load', { body: { id: tp.id } });
+					afterFileChange(r.state);
+					closeSheet(false);
+				} catch (err) { setBtnBusy(btn, false); errToast(err); }
+			});
+		};
+		gallery();
+	}
+
 	/* 7.x: "Please save the dashboard first" */
 	function noFileBox(title) {
 		alertBox(tx('NO_FILE_NAME'), { title: title || tx('FILE_SHARE'), icon: ic('save') });
@@ -2160,7 +2702,7 @@
 	}
 
 	async function showPackage(kind) {
-		const names = { wp: ['WPPLUGIN', 'fa-brands fa-wordpress', '#207196'], laravel: ['LARAVEL', 'fa-brands fa-laravel', '#EB4E43'], joomla: ['JOOMLA', 'fa-brands fa-joomla', '#f44336'] };
+		const names = { wp: ['WPPLUGIN', 'fa-brands fa-wordpress', '#207196'], laravel: ['LARAVEL', 'fa-brands fa-laravel', '#EB4E43'], joomla: ['JOOMLA', 'fa-brands fa-joomla', '#f44336'], docker: ['DOCKER', 'fa-brands fa-docker', '#2496ed'] };
 		const [key, icon, color] = names[kind];
 		let d;
 		try { busy(true, tc(key)); d = await api('package', { body: { kind } }); } catch (e) { errToast(e); return; } finally { busy(false); }
@@ -2215,8 +2757,9 @@
 	/* 7.x changepass.php: after the change the user signs in again */
 	function showChangePass() {
 		const u = S.boot.user || {};
+		const forced = !!u.mustChange;   // EN-02: a temporary password; the dialog cannot be skipped
 		const body = h(`<form class="x-col" style="gap:14px" autocomplete="off" novalidate>
-			<div class="x-msg"></div>
+			<div class="x-msg">${forced ? `<div class="x-alert x-alert-warning">${ic('key')}<div>${esc(tx('USR_MUST_TEXT', 'You are using a temporary password. Choose a new password to continue.'))}</div></div>` : ''}</div>
 			<div class="x-field"><label for="cp-user">${tx('USER')}</label><input class="x-input" id="cp-user" name="username" value="${esc(u.name)}" readonly></div>
 			<div class="x-field"><label for="cp-cur">${tx('CURRENTPASS')}</label>
 				<div class="x-input-group"><input class="x-input" type="password" id="cp-cur" name="mypassword" autocomplete="current-password" required autofocus>
@@ -2242,7 +2785,7 @@
 					msg.innerHTML = `<div class="x-alert x-alert-success">${ic('check_circle')}<div>${esc(strip(r.message))}</div></div>`;
 					$$('.x-field', body).forEach((f) => { f.hidden = true; });
 					btn.innerHTML = ic('logout', 'i-sm') + tx('CLOSE');
-					$('[data-close]', m.el).hidden = true;
+					const cb = $('[data-close]', m.el); if (cb) cb.hidden = true;
 					return;
 				}
 				msg.innerHTML = `<div class="x-alert x-alert-danger">${ic('error')}<div>${esc(strip(r.error))}</div></div>`;
@@ -2251,8 +2794,8 @@
 		body.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
 		const m = modal({
 			title: tx('CHANGEPASS'), icon: ic('key'), size: 'sm', body,
-			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-ok>${ic('key', 'i-sm')}${tx('CHANGEPASS')}</button>`,
-			onClose: () => { if (done) logout(); },
+			foot: `${forced ? '' : `<button class="x-btn" data-close>${tx('CANCEL')}</button>`}<button class="x-btn x-btn-primary" data-ok>${ic('key', 'i-sm')}${tx('CHANGEPASS')}</button>`,
+			onClose: () => { if (done || forced) logout(); },
 		});
 		$('[data-ok]', m.el).addEventListener('click', submit);
 	}
@@ -2262,7 +2805,12 @@
 		let d;
 		try { busy(true, tc('SETTINGS')); d = await api('settings'); } catch (e) { errToast(e); return; } finally { busy(false); }
 		const isAdm = !!(S.boot.user && S.boot.user.admin);   // SMTP is admin-only; AI settings are per user (8.3)
-		const prov = [['chatgpt', 'openai-icon.png', 'CHATGPT'], ['gemini', 'google-gemini-icon.png', 'GEMINI'], ['deepseek', 'deepseek-icon.png', 'DEEPSEEK']];
+		/* 8.4 sprint 4 / AI-12: Vizora has no icon file (it is built in, not an external provider), so it gets an
+		   empty img value and the radio markup below falls back to a plain icon glyph for that one entry. */
+		const prov = [['chatgpt', 'openai-icon.png', 'CHATGPT'], ['gemini', 'google-gemini-icon.png', 'GEMINI'], ['deepseek', 'deepseek-icon.png', 'DEEPSEEK'], ['openrouter', 'openrouter-icon.png', 'OPENROUTER'], ['vizora', '', 'VIZORA']];
+		/* 8.4: a few popular OpenRouter models (free ones first). Free names change often, so the model id box below stays editable. */
+		const ORM = ['openrouter/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'google/gemma-4-31b-it:free', 'nvidia/nemotron-3.5-lightning:free', 'openai/gpt-4o-mini', 'deepseek/deepseek-chat'];
+		const orCur = d.model || 'openrouter/free';
 		const body = h(`<form class="x-settings" autocomplete="off" novalidate>
 			<nav class="x-settings-nav" role="tablist">
 				<button type="button" class="x-nav-item active" data-pane="ai" role="tab">${ic('auto_awesome', 'i-sm')}<span class="x-nav-text">${tx('AIINTEGRATION')}</span></button>
@@ -2272,9 +2820,14 @@
 				<div class="x-row x-between"><h3 class="x-h3">${tx('AIINTEGRATION')}</h3>
 					<label class="x-switch"><input type="checkbox" id="st-enable" ${d.enable ? 'checked' : ''}><span class="x-track"></span><span class="x-sr">${tx('AIINTEGRATION')}</span></label></div>
 				<div class="x-col x-ai-input" style="gap:14px" ${d.enable ? '' : 'hidden'}>
-					<div class="x-seg x-seg-lg" role="radiogroup">${prov.map(([v, img, k]) => `<label><input type="radio" name="ai-options" value="${v}" ${d.options === v ? 'checked' : ''}><span><img src="${BASE}assets/img/${img}" alt="" width="18" height="18" style="object-fit:contain">${tx(k)}</span></label>`).join('')}</div>
+					<div class="x-seg x-seg-lg" role="radiogroup">${prov.map(([v, img, k]) => `<label><input type="radio" name="ai-options" value="${v}" ${d.options === v ? 'checked' : ''}><span>${img ? `<img src="${BASE}assets/img/${img}" alt="" width="18" height="18" style="object-fit:contain">` : ic('auto_awesome', 'i-sm')}${tx(k)}</span></label>`).join('')}</div>
 					<p class="x-help x-ai-help" style="margin:0">${t('CHATGPT_DESC')}</p>
-					<div class="x-field"><label for="st-key">${tx('API_KEY')}</label>
+					<p class="x-help" id="st-vz-help" style="margin:0" hidden>${tx('VIZORA_DESC', 'Vizora is built into Dashboard Builder: no API key and no external request, the report below is generated from your own data.')}</p>
+					<div class="x-field" id="st-or" hidden><label for="st-model-pick">${tx('OPENROUTER_MODEL')}</label>
+						<select class="x-input" id="st-model-pick">${ORM.map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join('')}<option value="">${tx('OPENROUTER_OTHER')}</option></select>
+						<input class="x-input x-mono" type="text" id="st-model" name="ai-model" maxlength="120" spellcheck="false" autocomplete="off" placeholder="openrouter/free" style="margin-top:6px" value="${esc(orCur)}" ${ORM.includes(orCur) ? 'hidden' : ''}>
+						<p class="x-help" style="margin:4px 0 0">${tx('OPENROUTER_HELP')}</p></div>
+					<div class="x-field" id="st-keyfield"><label for="st-key">${tx('API_KEY')}</label>
 						<div class="x-input-group"><input class="x-input x-mono" type="password" id="st-key" name="ai-key" placeholder="sk-***" autocomplete="off">
 						<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="st-key" aria-label="Show key">${ic('visibility')}</button></div></div>
 					<div class="x-row x-between" style="padding-top:6px;border-top:1px solid var(--border)"><span style="font-weight:600">${tx('CACHE')}</span>
@@ -2285,23 +2838,42 @@
 			</div>
 			<div class="x-settings-pane" data-pane="smtp" hidden>
 				<h3 class="x-h3">${tx('SMTP')}</h3>
-				<p class="x-muted">Please check agian later @ <a target="_blank" rel="noopener" href="https://dashboardbuilder.net/release-notes">Dashboard Builder</a></p>
+				<div class="x-smtp-host"></div>
 			</div>
 		</form>`);
+		if (isAdm) { let smtpLoaded = false; $$('.x-nav-item', body).forEach((b) => b.addEventListener('click', () => { if (b.dataset.pane === 'smtp' && !smtpLoaded) { smtpLoaded = true; smtpPane($('.x-smtp-host', body)); } })); }
 		$('#st-key', body).value = d.key || '';
 		bindEyes(body);
 		/* "Learn more" opens the guide for the selected provider (the text itself comes from CHATGPT_DESC) */
-		const AI_DOCS = { chatgpt: 'chatgpt-dashboard', gemini: 'gemini-dashboard', deepseek: 'deepseek-dashboard' };
+		const AI_DOCS = { chatgpt: 'chatgpt-dashboard', gemini: 'gemini-dashboard', deepseek: 'deepseek-dashboard', openrouter: 'https://openrouter.ai/settings/keys' };
 		const setAiDoc = () => {
 			const v = ($('[name="ai-options"]:checked', body) || {}).value;
 			$$('.x-ai-help a', body).forEach((a) => {
-				a.href = 'https://dashboardbuilder.net/' + (AI_DOCS[v] || AI_DOCS.chatgpt);
+				const dd = AI_DOCS[v] || AI_DOCS.chatgpt;
+				a.href = /^https:/.test(dd) ? dd : 'https://dashboardbuilder.net/' + dd;
 				a.target = '_blank';
 				a.rel = 'noopener';
 			});
 		};
 		setAiDoc();
-		$$('[name="ai-options"]', body).forEach((r) => r.addEventListener('change', setAiDoc));
+		/* 8.4: the model box is only for OpenRouter; the drop-down fills it, typing selects "other" unless it matches */
+		const orBox = $('#st-or', body), orIn = $('#st-model', body), orPick = $('#st-model-pick', body);
+		const keyField = $('#st-keyfield', body), vzHelp = $('#st-vz-help', body), aiHelp = $('.x-ai-help', body);
+		const syncOr = () => {
+			const v = ($('[name="ai-options"]:checked', body) || {}).value;
+			orBox.hidden = v !== 'openrouter';
+			$('#st-key', body).placeholder = v === 'openrouter' ? 'sk-or-***' : 'sk-***';
+			/* 8.4 sprint 4 / AI-12: Vizora needs no key and has no "Learn more" doc page - hide both for it */
+			keyField.hidden = v === 'vizora';
+			vzHelp.hidden = v !== 'vizora';
+			aiHelp.hidden = v === 'vizora';
+		};
+		/* the drop-down holds the popular models; the Model ID box shows only for "Other" */
+		const pickFromInput = () => { orPick.value = ORM.includes(orIn.value.trim()) ? orIn.value.trim() : ''; orIn.hidden = !!orPick.value; };
+		orPick.addEventListener('change', () => { if (orPick.value) { orIn.value = orPick.value; orIn.hidden = true; } else { orIn.hidden = false; orIn.focus(); } });
+		pickFromInput();
+		$$('[name="ai-options"]', body).forEach((r) => r.addEventListener('change', () => { setAiDoc(); syncOr(); }));
+		syncOr();
 		$('#st-enable', body).addEventListener('change', (e) => { $('.x-ai-input', body).hidden = !e.target.checked; });
 		$$('.x-settings-nav [data-pane]', body).forEach((b) => b.addEventListener('click', () => {
 			$$('.x-settings-nav [data-pane]', body).forEach((x) => x.classList.toggle('active', x === b));
@@ -2347,8 +2919,7 @@
 		['DATABASE_SETTINGS', 'ENTER_DBPASSWORD', 'ds', 'password'],
 		['DATABASE_SETTINGS', 'ENTER_DBNAME', 'ds', 'dbname'],
 		['DATABASE_SETTINGS', 'CLICK_CONNECT_BUTTON', 'ds', 'connect'],
-		['DATABASE_SETTINGS', 'CLICK_OK_BUTTON', 'ok', 'ok'],
-		['CHART_SETTINGS', 'CLICK_FOR_CHART_SETTINGS', 'canvas', 'chart'],
+		['CHART_SETTINGS', 'CLICK_FOR_CHART_SETTINGS', 'chart', 'chart'],
 		['CHART_SETTINGS', 'CLICK_TABLE', 'studio', 'table'],
 		['CHART_SETTINGS', 'ENTER_YOUR_QUERY', 'studio', 'sql'],
 		['CHART_SETTINGS', 'HIT_RUN_QUERY', 'studio', 'run'],
@@ -2357,16 +2928,16 @@
 		['CHART_SETTINGS', 'CLICK_SAVE_CHANGES', 'studio', 'save'],
 	];
 
-	/* 8.2 tour: real screenshots of the app (assets/tour/tour-<screen>.webp, 1440×900).
+	/* 8.2 tour: real screenshots of the app (assets/tour/tour-<screen>.webp, 21:10).
 	   Spots are [left, top, width, height] in % of the picture, measured on the live app
 	   when the pictures were taken; the view zooms in on the spot of each step. */
 	const TOUR_SPOTS = {
-		canvas: { data: [93.68, 37.39, 2.5, 4], chart: [42.8, 11, 9.59, 4.44] },
-		ds: { rdbms: [1.32, 26.33, 22.22, 13.22], host: [69.86, 29.67, 27.78, 7.33], user: [69.86, 37.44, 27.78, 7.33], password: [69.86, 45.22, 27.78, 7.33], dbname: [69.86, 53, 27.78, 7.33], connect: [90.18, 66, 7.46, 4.67] },
-		ok: { ok: [82.02, 32.66, 3.45, 4.22] },
-		studio: { table: [78.19, 55.22, 20, 4.44], sql: [25.83, 23.78, 51.11, 13.33], run: [26.39, 37, 8.04, 4.22], xy: [1.94, 37.33, 22.5, 8.89], type: [1.94, 30.44, 22.5, 6.89], save: [89.24, 94.78, 9.71, 4.67] }
+		canvas: { data: [27.05, 58.13, 6.48, 4.4] },
+		chart: { chart: [42.23, 11.72, 6.57, 3.73] },
+		ds: { rdbms: [1.19, 19.53, 16.91, 13.32], host: [73.22, 22.82, 15.9, 7.92], user: [73.22, 32.19, 24.58, 7.92], password: [73.22, 41.29, 24.58, 8.18], dbname: [73.22, 50.66, 24.58, 7.65], connect: [91.64, 66.49, 6.22, 3.96] },
+		studio: { table: [82.45, 40.13, 15.78, 3.18], sql: [21.34, 14.44, 59.41, 12.32], run: [21.78, 28.21, 6.0, 3.05], xy: [1.89, 28.21, 18.31, 7.95], type: [1.89, 21.46, 18.31, 5.56], save: [91.54, 95.63, 7.26, 3.18] }
 	};
-	const tourImg = (kind) => BASE + 'assets/tour/tour-' + kind + '.webp';
+	const tourImg = (kind) => BASE + 'assets/tour/tour-' + kind + '.webp?v=841218';
 
 	function tourShot(stage, kind, hl, alt) {
 		const r = (TOUR_SPOTS[kind] || {})[hl] || [0, 0, 100, 100];
@@ -2391,7 +2962,7 @@
 
 	function showTour(atBoot) {
 		let step = 0;                                 // 0 = language
-		['canvas', 'ds', 'ok', 'studio'].forEach((k) => { const im = new Image(); im.src = tourImg(k); });
+		['canvas', 'ds', 'chart', 'studio'].forEach((k) => { const im = new Image(); im.src = tourImg(k); });
 		const lang = (S.boot && S.boot.language) || 'en-us';
 		const finish = async (languagechange, newLang) => {
 			try { await api('tour', { body: { languagechange: languagechange ? 'yes' : 'no', take_tour_language: newLang || '' } }); } catch (e) {}
@@ -2442,6 +3013,7 @@
 	// ============================================================ preview
 	/* 7.x preview(): the saved dashboard with Print / Export Image / Close */
 	function openPreview() {
+		if (!S.state.file && isViewer()) { fileOpen(); return; }
 		if (!S.state.file) {
 			alertBox(tx('NO_FILE_NAME'), { title: tx('PREVIEW'), icon: ic('visibility'), onClose: () => { if (location.hash.startsWith('#/preview')) closeSheet(false); } });
 			return;
@@ -2452,6 +3024,8 @@
 				<div class="x-row" style="gap:6px">
 					<button class="x-btn x-btn-ghost x-btn-sm" data-a="print">${ic('print', 'i-sm')}<span class="x-tool-label">${tx('PRINT')}</span></button>
 					<button class="x-btn x-btn-ghost x-btn-sm" data-a="image">${ic('image', 'i-sm')}<span class="x-tool-label">${tx('EXPORT_IMAGE')}</span></button>
+					<button class="x-btn x-btn-ghost x-btn-sm" data-a="ppt" title="${tx('PPT_MENU', 'PowerPoint')}">${fa('fa-solid fa-file-powerpoint', 'color:#d24726')}<span class="x-tool-label">${tx('PPT_MENU', 'PowerPoint')}</span></button>
+					<button class="x-btn x-btn-ghost x-btn-sm" data-a="copylink" title="${tx('COPYLINK')}">${ic('link', 'i-sm')}<span class="x-tool-label">${tx('COPYLINK')}</span></button>
 					<a class="x-btn x-btn-ghost x-btn-sm" data-a="tab" target="_blank" rel="noopener" title="${tx('VIEW')}">${ic('open_in_new', 'i-sm')}</a>
 					<button class="x-btn x-btn-sm" data-a="close">${ic('close', 'i-sm')}${tx('CLOSE')}</button>
 				</div>
@@ -2460,15 +3034,67 @@
 		</div>`);
 		const src = BASE + 'dashboard?embed=1&t=' + Date.now();
 		$('iframe', sheet).src = src;
-		$('[data-a="tab"]', sheet).href = BASE + 'dashboard';
 		const win = () => $('iframe', sheet).contentWindow;
+		/* 8.4: the preview window keeps the what-if scenario, click filters and date range in its own address (?scn[Revenue]=-20 ...);
+		   "open in new tab" and "Copy link" carry that part, so the same scenario opens elsewhere */
+		const viewState = () => {
+			const out = new URLSearchParams();
+			try { new URLSearchParams(win().location.search).forEach((v, k) => { if (/^(scn|xf|xfsrc)\[/.test(k) || k === 'dr' || k === 'dg') out.append(k, v); }); } catch (e) { /* not loaded yet */ }
+			return out;
+		};
+		const withState = (link) => { const u = new URL(link, location.href); viewState().forEach((v, k) => u.searchParams.append(k, v)); return u.toString(); };
+		const tab = $('[data-a="tab"]', sheet);
+		tab.href = BASE + 'dashboard';
+		const syncTab = () => { tab.href = withState(BASE + 'dashboard'); };
+		tab.addEventListener('mousedown', syncTab); tab.addEventListener('focus', syncTab); tab.addEventListener('click', syncTab);
+		$('[data-a="copylink"]', sheet).addEventListener('click', async () => {
+			let d;
+			try { d = await api('share'); } catch (e) { errToast(e); return; }
+			if (d.noFile) { noFileBox(tx('FILE_SHARE')); return; }
+			copyText(withState(d.link));
+		});
 		$('[data-a="print"]', sheet).addEventListener('click', () => { try { win().DBView.print(); } catch (e) { errToast(e); } });
 		$('[data-a="image"]', sheet).addEventListener('click', () => { try { win().DBView.image(); } catch (e) { errToast(e); } });
+		$('[data-a="ppt"]', sheet).addEventListener('click', () => { try { win().DBView.ppt(); } catch (e) { errToast(e); } });   // 8.4 sprint 5 / IN-03
 		$('[data-a="close"]', sheet).addEventListener('click', () => closeSheet(false));
 		sheet.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(false); });
 		document.body.append(sheet);
 		document.body.classList.add('x-lock');
 		$('[data-a="close"]', sheet).focus();
+	}
+
+	// ====================================================== PowerPoint (8.4 sprint 5 / IN-03)
+	/* Publish > PowerPoint: the dashboard as it is on the canvas (unsaved changes included), made in the browser by assets/js/db-pptx.js.
+	   Charts whose Analyze Data is off get a Vizora report from api/ppt_vizora. */
+	let pptBusy = false;
+	async function pptExport() {
+		if (pptBusy) return;
+		if (S.route !== '/') { go('/'); setTimeout(pptExport, 900); return; }
+		pptBusy = true;
+		toast(strip(t('PPT_WORKING', 'Creating the PowerPoint file...')));
+		try {
+			if (!window.DBPpt) {
+				await new Promise((ok, fail) => {
+					const s = document.createElement('script');
+					s.src = BASE + 'assets/js/db-pptx.js?v=' + Date.now().toString(36).slice(0, 5);
+					s.onload = ok; s.onerror = () => fail(new Error('db-pptx.js'));
+					document.head.append(s);
+				});
+			}
+			const lang = String((S.boot && S.boot.lang) || document.documentElement.lang || 'en').split('-')[0];
+			await window.DBPpt.export({
+				base: BASE, mode: 'builder', title: (S.state && S.state.file) || strip(t('UNTITLE')), lang, rtl: document.documentElement.dir === 'rtl',
+				labels: {
+					empty: strip(t('PPT_EMPTY', 'There are no charts to export.')), kpis: strip(t('PPT_KPIS', 'Key figures')), chart: strip(t('PPT_CHART', 'Chart')),
+					dates: strip(t('PPT_DATES', 'Dates')), analyze: strip(t('VIEW_DATA', 'Analyze Data')), insights: strip(t('AI02_TITLE', 'Key Insights')), scenario: strip(t('SCN_TITLE', 'What-if scenario')),
+				},
+				vizora: async (charts) => { const r = await api('ppt_vizora', { body: { charts: JSON.stringify(charts) } }); return (r && r.reports) || []; },
+			});
+		} catch (e) {
+			errToast(new Error(strip(t('PPT_FAIL', 'The PowerPoint file could not be created.')) + (e && e.message ? ' ' + e.message : '')));
+		} finally {
+			pptBusy = false;
+		}
 	}
 
 	// ====================================================== auto visualize
@@ -2506,6 +3132,8 @@
 
 	// ========================================================= data source
 	/* 7.x dbsetting.php: connectors, connection form, file upload / pick, URL */
+	const portOf = (id) => { const c = CONNECTORS.find((x) => x[0] === id); return (c && c[8]) || ''; };
+	const drvOf = (id) => { const c = CONNECTORS.find((x) => x[0] === id); return (c && c[7]) || id; };
 	const CONNECTORS = [
 		// id, kind, label key, logo, premium (locked in FREE / KickStarter), needs
 		['mysql', 'db', 'MYSQL', 'logo_mysql.png', false],
@@ -2520,6 +3148,18 @@
 		['dblib', 'db', 'SYBASE', 'logo_sybase.png', true],
 		['cubrid', 'db', 'CUBRID', 'logo_cubrid.png', true],
 		['odbc', 'db', 'ODBC', 'logo_odbc.png', true, null, 'odbc'],
+		// 8.4 IN-04. Variants: their own card and logo, the driver (8th) and the usual port (9th) of the engine behind them
+		['mariadb', 'db', 'IN04_MARIADB', 'logo_mariadb.png', false, null, null, 'mysql', '3306'],
+		['azuresql', 'db', 'IN04_AZURE', 'logo_azuresql.png', false, null, null, 'sqlsrv', '1433'],
+		['redshift', 'db', 'IN04_REDSHIFT', 'logo_redshift.png', true, null, null, 'pgsql', '5439'],
+		['cockroach', 'db', 'IN04_COCKROACH', 'logo_cockroachdb.png', true, null, null, 'pgsql', '26257'],
+		['timescale', 'db', 'IN04_TIMESCALE', 'logo_timescaledb.png', true, null, null, 'pgsql', '5432'],
+		['supabase', 'db', 'IN04_SUPABASE', 'logo_supabase.png', true, null, null, 'pgsql', '5432'],
+		['snowflake', 'db', 'IN04_SNOWFLAKE', 'logo_snowflake.png', true, null, 'curl'],
+		['bigquery', 'db', 'IN04_BIGQUERY', 'logo_bigquery.png', true, null, 'curl'],
+		['ibm', 'db', 'IN04_DB2', 'logo_db2.png', true, null, 'ibm'],
+		['clickhouse', 'db', 'IN04_CLICKHOUSE', 'logo_clickhouse.png', true, null, 'curl', null, '8123'],
+		['firebird', 'db', 'IN04_FIREBIRD', 'logo_firebird.png', true, null, 'firebird'],
 	];
 
 	async function openData(col) {
@@ -2537,7 +3177,7 @@
 		const boot = S.boot;
 		const f = d.form;
 		/* connector shown first: the one in use */
-		let current = d.selected === 'csv' ? 'upload' : d.selected;
+		let current = d.selected === 'csv' ? 'upload' : (d.flavor && drvOf(d.flavor) === d.selected && d.flavor !== d.selected ? d.flavor : d.selected);
 		main.innerHTML = `<div class="x-page">
 			<div class="x-page-head">
 				<div><h1>${tc('DATA_SOURCE_SETTING')}</h1><p>${tx('PANEL')} ${col + 1}${strip(d.title) ? ' · ' + esc(strip(d.title)) : ''} — ${tx('HOW_CONNECT_YOUR_DATA')}</p></div>
@@ -2559,20 +3199,22 @@
 		const formHost = $('.x-ds-form', main);
 		const layout = $('.x-ds', main);
 
-		CONNECTORS.forEach(([id, kind, key, logo, premium, descKey, needs]) => {
+		/* 8.4: the cards are in alphabetical order of the name shown (in the language of the user) */
+		CONNECTORS.slice().sort((a, b) => strip(t(a[2])).localeCompare(strip(t(b[2])), undefined, { sensitivity: 'base' })).forEach(([id, kind, key, logo, premium, descKey, needs]) => {
 			const locked = premium && d.limited;
 			const unavailable = needs && !boot[needs];
 			const label = strip(t(key));
 			const desc = descKey ? strip(t(descKey)) : strip(t('CONNECTTO')) + ' ' + label + (id === 'mysql' ? ' ' + strip(t('DATABASE')) : '');
 			const inUse = current === id;
 			const card = h(`<button type="button" class="x-connector${locked || unavailable ? ' is-locked' : ''}${inUse ? ' active' : ''}" role="listitem" data-id="${id}" ${locked || unavailable ? 'aria-disabled="true"' : ''}>
-				${locked ? `<span class="x-crown" title="${tx('UPGRADE_LICENSE')}">${ic('workspace_premium', 'i-sm')}</span>` : ''}
+				${locked ? `<span class="x-crown" title="${tx('UPGRADE_LICENSE')}">${DIAMOND}</span>` : ''}
 				<div class="x-connector-top"><span class="x-connector-logo"><img src="${BASE}assets/img/${logo}" alt=""></span>
 					<div style="min-width:0"><h4>${esc(label)}</h4><p title="${esc(desc)}">${esc(desc)}</p></div></div>
 				<div class="x-connector-foot"><span>${kind === 'db' ? 'DATABASE' : kind === 'file' ? 'FILE' : 'URL'}</span>
 					${inUse ? `<span class="x-badge ${d.connected ? 'ok' : 'bad'}">${d.connected ? tx('CONNECTED') : tx('NOTCONNECTED')}</span>` : ic(document.documentElement.dir === 'rtl' ? 'chevron_left' : 'chevron_right', 'x-connector-arrow i-sm')}</div>
 			</button>`);
 			if (locked) card.title = strip(t('UPGRADE_LICENSE'));
+			else if (unavailable) card.title = strip(t('IN04_DRIVER'));
 			card.addEventListener('click', () => {
 				if (locked) { toast(strip(t('UPGRADE_LICENSE')), 'bad'); return; }
 				if (unavailable) return;
@@ -2597,7 +3239,7 @@
 		}
 
 		function renderForm([id, kind, key, logo]) {
-			const sameKind = (id === 'upload' || id === 'excel') ? d.selected === 'csv' : d.selected === id;
+			const sameKind = (id === 'upload' || id === 'excel') ? d.selected === 'csv' : (d.selected === drvOf(id) && (current === id));
 			const title = kind === 'file' && id !== 'sqlite' ? strip(t('SELECT_XLS_CSV')) : strip(t(key)) + ' ' + strip(t('AUTHENTICATION'));
 			const card = h(`<form class="x-card" autocomplete="off" novalidate>
 				<div class="x-card-head"><span class="x-connector-logo" style="width:32px;height:32px"><img src="${BASE}assets/img/${logo}" alt="" style="max-width:24px;max-height:22px"></span><h3>${esc(title)}</h3>
@@ -2613,17 +3255,22 @@
 			const body = $('.x-card-body', card);
 			if (kind === 'db') {
 				const odbc = id === 'odbc';
+				const wh = id === 'snowflake', bq = id === 'bigquery', web = wh || bq;   // 8.4 IN-04: Snowflake and BigQuery are reached over the web
+				const hostLbl = wh ? tx('IN04_ACCOUNT') : bq ? tx('IN04_PROJECT') : tx('HOST');
+				const userLbl = wh ? tx('IN04_WAREHOUSE') : tx('USER');
+				const passLbl = wh ? tx('IN04_TOKEN') : bq ? tx('IN04_KEY') : tx('PASSWORD');
+				const dbLbl = odbc ? tx('DS_NAME') : bq ? tx('IN04_DATASET') : tx('DB_NAME');
 				body.insertAdjacentHTML('beforeend', `
 					${odbc ? '' : `<div class="x-row" style="gap:10px;align-items:flex-start">
-						<div class="x-field" style="flex:2"><label for="ds-host">${tx('HOST')}</label><input class="x-input" id="ds-host" name="host" placeholder="${tx('HOST')}" value="${esc(sameKind ? f.host : '')}" required></div>
-						<div class="x-field" style="flex:1"><label for="ds-port">${tx('PORT')}</label><input class="x-input" id="ds-port" name="port" placeholder="${tx('PORT')}" value="${esc(sameKind ? f.port : '')}" inputmode="numeric"></div></div>`}
-					${id === 'pgsql' ? `<div class="x-field"><label for="ds-schema">${tx('SCHEMA')}</label><input class="x-input" id="ds-schema" name="schema" placeholder="${tx('SCHEMA')}" value="${esc(sameKind ? f.schema : '')}"></div>` : ''}
-					<div class="x-field"><label for="ds-user">${tx('USER')}</label><input class="x-input" id="ds-user" name="user" placeholder="${tx('USER')}" value="${esc(sameKind ? f.user : '')}" autocomplete="off" ${odbc ? '' : 'required'}></div>
-					<div class="x-field"><label for="ds-pass">${tx('PASSWORD')}</label>
-						<div class="x-input-group"><input class="x-input" type="password" id="ds-pass" name="password" placeholder="${tx('PASSWORD')}" autocomplete="new-password">
+						<div class="x-field" style="flex:2"><label for="ds-host">${hostLbl}</label><input class="x-input" id="ds-host" name="host" placeholder="${hostLbl}" value="${esc(sameKind ? f.host : '')}" ${bq ? '' : 'required'}></div>
+						${web ? '' : `<div class="x-field" style="flex:1"><label for="ds-port">${tx('PORT')}</label><input class="x-input" id="ds-port" name="port" placeholder="${tx('PORT')}" value="${esc(sameKind ? f.port : (portOf(id) || ''))}" inputmode="numeric"></div>`}</div>`}
+					${drvOf(id) === 'pgsql' || id === 'ibm' || wh ? `<div class="x-field"><label for="ds-schema">${tx('SCHEMA')}</label><input class="x-input" id="ds-schema" name="schema" placeholder="${tx('SCHEMA')}" value="${esc(sameKind ? f.schema : '')}"></div>` : ''}
+					${bq ? `<div class="x-field"><label for="ds-schema">${tx('IN04_LOCATION')}</label><input class="x-input" id="ds-schema" name="schema" placeholder="US, EU ..." value="${esc(sameKind ? f.schema : '')}"></div>` : `<div class="x-field"><label for="ds-user">${userLbl}</label><input class="x-input" id="ds-user" name="user" placeholder="${userLbl}" value="${esc(sameKind ? f.user : '')}" autocomplete="off" ${odbc ? '' : 'required'}></div>`}
+					<div class="x-field"><label for="ds-pass">${passLbl}</label>
+						<div class="x-input-group"><input class="x-input" type="password" id="ds-pass" name="password" placeholder="${passLbl}" autocomplete="new-password">
 						<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="ds-pass" aria-label="Show password">${ic('visibility')}</button></div></div>
-					<div class="x-field"><label for="ds-dbname">${odbc ? tx('DS_NAME') : tx('DB_NAME')}</label><input class="x-input" id="ds-dbname" name="dbname" placeholder="${tx('TYPE_YOUR_DATABASE_NAME')}" value="${esc(sameKind ? f.dbname : '')}" required></div>
-					<label class="x-check"><input type="checkbox" name="ssl" ${sameKind && f.ssl ? 'checked' : ''}> ${tx('SSL_ENABLED')}</label>`);
+					<div class="x-field"><label for="ds-dbname">${dbLbl}</label><input class="x-input" id="ds-dbname" name="dbname" placeholder="${tx('TYPE_YOUR_DATABASE_NAME')}" value="${esc(sameKind ? f.dbname : '')}" required></div>
+					${web ? '' : `<label class="x-check"><input type="checkbox" name="ssl" ${sameKind && f.ssl ? 'checked' : ''}> ${tx('SSL_ENABLED')}</label>`}`);
 				$('#ds-pass', body).value = sameKind ? f.password : '';
 				bindEyes(body);
 			} else if (kind === 'file') {
@@ -2716,7 +3363,7 @@
 			}
 			const fd = new FormData(form);
 			fd.append('col', col);
-			if (kind === 'db') { fd.append('source', 'ADatabase'); fd.append('rdbms', id); }
+			if (kind === 'db') { fd.append('source', 'ADatabase'); fd.append('rdbms', drvOf(id)); fd.append('flavor', id); }
 			else if (kind === 'file') { fd.append('source', id === 'sqlite' ? 'ADatabase' : 'upload'); fd.append('rdbms', id === 'sqlite' ? 'sqlite' : ''); }
 			else { fd.append('source', 'url'); fd.append('rdbms', ''); }
 			if (!fd.get('fileToUpload') || !fd.get('fileToUpload').name) fd.delete('fileToUpload');
@@ -2728,6 +3375,8 @@
 				if (r.connected) {
 					toast(strip(r.message)); // same toast as "Save changes"; no extra OK step
 					go('/');
+					if (kind === 'db' || (kind === 'file' && id === 'sqlite')) tplAfterConnect('db', '');
+					else if (kind === 'file') tplAfterConnect('file', (fd.get('selectedfile') || (fd.get('fileToUpload') && fd.get('fileToUpload').name) || '').toString().split(/[\\/]/).pop());
 					return;
 				} else {
 					msg.innerHTML = `<div class="x-alert x-alert-danger">${ic('error')}<div><strong>${esc(strip(r.message))}</strong>
@@ -2753,15 +3402,17 @@
 		['donut', 'donut_large', 'Donut'], ['bubble', 'bubble_chart', 'Bubble'], ['sunburst', 'data_usage', 'Sunburst'],
 		['kpichart', 'trending_up', 'KPI Chart'], ['charttable', 'table_chart', 'Table'], ['gauge', 'speed', 'Gauge'],
 		['map', 'public', 'Map'], ['heatmap', 'grid_on', 'Heatmap'], ['scatter3d', 'view_in_ar', '3D Chart'], ['sankey', 'alt_route', 'Sankey'],
-		['box', 'candlestick_chart', 'Box Plot'],
+		['box', 'candlestick_chart', 'Box Plot'], ['pareto', 'analytics', 'Pareto'],   // 8.4: bars high to low plus the cumulative % line
 	];
-	const FREE_TYPES = ['area', 'bar', 'line'];
+	const FREE_TYPES = ['area', 'bar', 'line', 'kpichart'];   // 8.4: Bar, Line, Area and KPI are free; the other types show a gold diamond over a greyscale icon
+	/* 8.4 (FE-05): the gold diamond that marks what the free edition does not include (chart types, database connectors) */
+	const DIAMOND = `<svg class="x-diamond" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12l4 6-10 12L2 9z" fill="#f5b82e" stroke="#b7791f" stroke-width="1.2" stroke-linejoin="round"/><path d="M2 9h20M9 3l-2 6 5 12M15 3l2 6-5 12" fill="none" stroke="#fff3c4" stroke-width="1" stroke-linejoin="round"/></svg>`;
 	const TRACE_TYPES = ['area', 'bar', 'line', 'histogram', 'stack'];
 	const NO_ADD_TRACE = ['numberchart', 'number', 'map', 'sunburst', 'gauge', 'charttable', 'donut', 'pie', 'kpichart', 'heatmap'];
 	const REFRESH_TYPES = ['line', 'bar', 'area', 'stack', 'histogram', 'pie', 'donut', 'gauge', 'kpichart', 'bubble'];
 	const STREAM_TYPES = ['line', 'bar', 'area', 'stack', 'histogram'];
 	const NUM_MODELS = [['SUM', 'SUM'], ['AVG', 'AVG'], ['COUNT', 'COUNT'], ['MAX', 'MAX'], ['MIN', 'MIN'], ['VAR', 'VAR'], ['STD', 'STDEV']];
-	const DATE_MODELS = [['YEAR', 'YEAR'], ['QTR', 'QUARTER'], ['MON', 'MONTH']];
+	const DATE_MODELS = [['YEAR', 'YEAR'], ['QTR', 'QUARTER'], ['MON', 'MONTH'], ['WEEK', 'WEEK'], ['DAY', 'DAY']];   // 8.4: Week and Day added
 	const MAPS = [['world', 'World'], ['usa', 'USA'], ['africa', 'Africa'], ['asia', 'Asia'], ['europe', 'Europe'], ['north america', 'North America'], ['south america', 'South America']];
 	const UNICODE = [
 		36, 163, 165, 8364, 8377, 9888, 10004, 10060, 128308, 128994, 128993, 128276, 11088, 128077, 128078, 128200, 128201, 128202,
@@ -2822,7 +3473,7 @@
 				X: v.xaxis[i] || '', Y: v.yaxis[i] || '', size: v.size[i] || '', text: v.text[i] || '',
 				maptype: v.maptype[i] || 'world', tracename: v.tracename[i] || '', yntitle: v.yntitle[i] || '',
 				xmodel: v.xmodel[i] || '', xsort: v.xsort[i] || '', ymodel: v.ymodel[i] || '', ysort: v.ysort[i] || '',
-				forecast: v.forecast[i] || '0', color: v.color[i] || '#ffffff', open: i === 0, pane: 'data',
+				...fcParse(v.forecast[i]), color: v.color[i] || '#ffffff', open: i === 0, pane: 'data',
 			});
 		}
 		E = {
@@ -2917,13 +3568,13 @@
 		main.innerHTML = `
 			<div class="x-studio-head">
 				<span class="x-modal-icon">${ic('insert_chart')}</span>
-				<div style="min-width:0"><h1>${tx('CHART_SETTINGS')} <span class="x-badge">${tx('PANEL')} ${E.col + 1}</span></h1>
+				<div style="min-width:0"><h1>${tx('CHART_SETTINGS')} <span class="x-badge">${tx('PANEL')} ${E.col + 1}</span><button type="button" class="x-badge x-hbtn" data-sec="drill" aria-pressed="false" hidden>${ic('alt_route', 'i-xs')}${tx('DRILL', 'Drill')}</button><button type="button" class="x-badge x-hbtn" data-sec="budget" aria-pressed="false" hidden>${ic('speed', 'i-xs')}${tx('PL_BUDGET', 'Budget')}</button></h1>
 					<p>${E.isDb ? `${ic('database', 'i-xs')} ${esc((d.rdbms || '').toUpperCase())}` : `${ic('table_view', 'i-xs')} ${esc(d.file || '')}`}${d.error ? ` · <span style="color:var(--danger)">${esc(d.error)}</span>` : ''}</p></div>
 			</div>
 			<div class="x-studio${E.isDb ? '' : ' no-right'}">
 				<div class="x-studio-col" id="st-left">
 					<div id="st-traces" class="x-col" style="gap:10px"></div>
-					<div id="st-drill"></div>
+					<div id="st-drill" hidden></div>
 					<div id="st-props"></div>
 				</div>
 				<div class="x-studio-col" id="st-center">
@@ -2949,6 +3600,15 @@
 				<button class="x-btn x-btn-primary" data-a="save">${ic('save', 'i-sm')}${tx('SAVE_CHANGES')}</button>
 			</div>`;
 		$('[data-a="cancel"]', main).addEventListener('click', () => { E.dirty = false; go('/'); });
+		$$('.x-hbtn', main).forEach((b) => b.addEventListener('click', () => {
+			const k = b.dataset.sec;
+			plShowInit();
+			if (k === 'budget') { plToggle(); return; }   // on / off
+			E.show.drill = !E.show.drill;   // show / hide
+			if (E.show.drill) E.open.drill = true;
+			renderSide();
+			paintHeadBtns();
+		}));
 		$('[data-a="clear"]', main).addEventListener('click', clearChart);
 		$('[data-a="save"]', main).addEventListener('click', saveChart);
 		main.addEventListener('input', () => { dirty(); paintDirty(); });
@@ -2970,6 +3630,7 @@
 	}
 
 	function renderTraces() {
+		plSync();   // 8.4 PL-02: a chart type without budget support drops the budget trace before the cards are drawn
 		const host = $('#st-traces');
 		if (!host) return;
 		const t0 = E.traces[0].type;
@@ -2979,7 +3640,7 @@
 			const card = h(`<section class="x-card x-trace${tr.open ? '' : ' is-closed'}" data-tr="${i}">
 				<div class="x-trace-head" role="button" tabindex="0" aria-expanded="${tr.open}">
 					<span class="x-trace-no">${i + 1}</span>
-					<span class="x-trace-name">${tx('TRACE')} ${i + 1}</span>
+					<span class="x-trace-name">${tr.budget === '1' && i > 0 ? tx('PL_BUDGET', 'Budget') : tx('TRACE') + ' ' + (i + 1)}</span>
 					<span class="x-trace-sub">${esc(typeLabel(i === 0 ? t0 : tr.type))}${tr.X ? ' · ' + esc(colOf(tr.X)) : ''}</span>
 					${i === 0 ? `<button class="x-btn x-btn-ghost x-btn-xs x-icon-only" data-a="add" title="${tx('ADD_TRACE')}" ${NO_ADD_TRACE.includes(t0) || E.traces.length >= 20 ? 'hidden' : ''}>${ic('add', 'i-sm')}</button>`
 					: `<button class="x-btn x-btn-ghost x-btn-xs x-icon-only" data-a="remove" title="${tx('REMOVE_TRACE')}">${ic('remove', 'i-sm')}</button>`}
@@ -3009,14 +3670,35 @@
 		});
 		const nm = $('.st-type-name');
 		if (nm) nm.textContent = typeLabel(t0);
+		if (plOk() && plMode() === 'T') host.append(plTargetCard(E.traces.length + 1));
+		paintHeadBtns();
 	}
 
 	function field(label, html, cls = '') {
 		return `<div class="x-field x-field-inline ${cls}"><label>${label}</label><div class="x-grow">${html}</div></div>`;
 	}
 
+	/* 8.4 PL-02 (13 Dec): the Budget card of a budget column - Budget from, column, Good when, line or bars, legend; the rest follows trace 1 */
+	function buildBudgetData(el, tr, t0) {
+		const kpi = t0 === 'kpichart';
+		const seg = (!kpi && t0 !== 'stack') ? field(tx('CHART_TYPE', 'Chart type'), `<select class="x-select x-input-sm" data-b="type">${[['line', typeLabel('line')], ['bar', typeLabel('bar')]].map(([v, l]) => `<option value="${v}"${tr.type === v ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`) : '';
+		el.innerHTML = `${plFields(kpi)}
+			${seg}
+			${field(tx('LEGEND'), `<input class="x-input x-input-sm" data-b="tracename" value="${esc(tr.tracename)}">`)}
+			${plHint()}
+			<div class="x-help" style="font-size:12px">${esc(strip(t('PL_TRACE_HINT', 'Grouped and filtered like trace 1.')))}</div>`;
+		plBind(el);
+		$$('[data-b]', el).forEach((inp) => inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => {
+			const k = inp.dataset.b;
+			tr[k] = inp.value;
+			dirty(); paintDirty();
+			updateChartSoon();
+		}));
+	}
+
 	function buildTraceData(el, tr, i, t0, lim) {
 		const first = i === 0;
+		if (!first && tr.budget === '1') { buildBudgetData(el, tr, t0); return; }
 		/* labels and visibility - 7.x mySelection() */
 		let xl = 'X', yl = 'Y', sizeL = strip(t('SIZE')), textL = strip(t('TEXT'));
 		let showX = true, showY = true, showSize = false, showText = false, showMap = false, showType = true, showYn = !first, showLegend = true, showAnalytic = true;
@@ -3045,7 +3727,7 @@
 				<div class="x-types" hidden>${types.map(([ty, icon, label]) => {
 					const locked = lim && !FREE_TYPES.includes(ty);
 					const lbl = ty === 'box' ? typeLabel(ty) : label;
-					return `<button type="button" class="x-type${ty === cur ? ' active' : ''}${locked ? ' is-locked' : ''}" data-type="${ty}" title="${esc(lbl)}${locked ? ' · ' + tx('UPGRADE_LICENSE') : ''}" ${locked ? 'aria-disabled="true"' : ''}>${ic(icon)}<span>${esc(lbl)}</span></button>`;
+					return `<button type="button" class="x-type${ty === cur ? ' active' : ''}${locked ? ' is-locked' : ''}" data-type="${ty}" title="${esc(lbl)}${locked ? ' · ' + tx('UPGRADE_LICENSE') : ''}" ${locked ? 'aria-disabled="true"' : ''}>${locked ? DIAMOND : ''}${ic(icon)}<span>${esc(lbl)}</span></button>`;
 				}).join('')}</div>` : ''}
 			${first && t0 === 'kpichart' ? `<label class="x-row x-between"><span>${tx('SPARKLINE')}</span><span class="x-switch"><input type="checkbox" data-p="sparkline" ${E.p.sparkline ? 'checked' : ''}><span class="x-track"></span></span></label>` : ''}
 			${showX ? field(esc(xl), selectHtml('X', fieldOptions(tr.X), tr.X)) : ''}
@@ -3068,7 +3750,7 @@
 			cb.addEventListener('click', tg);
 			cb.addEventListener('keydown', (e) => { if (e.key === 'Enter') tg(); });
 			$$('.x-type', grid).forEach((b) => b.addEventListener('click', () => {
-				if (b.classList.contains('is-locked')) return;
+				if (b.classList.contains('is-locked')) { toast(strip(t('UPGRADE_LICENSE')), 'bad'); return; }
 				chartChange(b.dataset.type, i);
 			}));
 		}
@@ -3078,6 +3760,7 @@
 			const ev = inp.tagName === 'SELECT' ? 'change' : 'input';
 			inp.addEventListener(ev, () => {
 				tr[f] = inp.value;
+				if (f === 'X' && i === 0 && E.traces[0].type === 'kpichart') tr.Y = tr.X;
 				if (f === 'X' || f === 'Y') { paintAnalytics(el, tr); const sub = $(`.x-trace[data-tr="${i}"] .x-trace-sub`); if (sub) sub.textContent = typeLabel(i === 0 ? E.traces[0].type : tr.type) + (tr.X ? ' · ' + colOf(tr.X) : ''); }
 				updateChartSoon();
 			});
@@ -3168,15 +3851,236 @@
 	   - Sort: one axis per trace (number or date values)
 	   "GRP" = group by each value as it is (the engine groups by the raw X value). */
 	const GROUP_EACH = ['GRP', 'Each value'];
+	/* 8.4 AN-13: the forecast is saved as "6" or "6:W" (periods : unit) */
+	/* built when the panel opens: the language texts (S.T) are not loaded yet when this file starts */
+	const fcUnits = () => [['', strip(t('FC_AUTO', 'Auto'))], ['D', strip(t('FC_DAYS', 'Days'))], ['W', strip(t('FC_WEEKS', 'Weeks'))], ['M', strip(t('FC_MONTHS', 'Months'))], ['Q', strip(t('FC_QUARTERS', 'Quarters'))], ['Y', strip(t('FC_YEARS', 'Years'))]];
+	/* the Data analysis texts come from the language files (SUM, AVG ... stay as they are) */
+	function anLocalize() {
+		GROUP_EACH[1] = strip(t('AN_EACH', 'Each value'));
+		[['YEAR', 'DR_YEAR', 'Year'], ['QTR', 'DR_QUARTER', 'Quarter'], ['MON', 'DR_MONTH', 'Month'], ['WEEK', 'DR_WEEK', 'Week'], ['DAY', 'DR_DAY', 'Day']].forEach(([c, k, fb]) => { const m = DATE_MODELS.find((x) => x[0] === c); if (m) m[1] = strip(t(k, fb)).toUpperCase(); });
+	}
+	const anFmt = (k, fb, o) => strip(t(k, fb)).replace(/\{(\w)\}/g, (a, n) => (o[n] != null ? o[n] : a));
+	const fcValue = (tr) => ((tr.forecast && tr.forecast !== '0' && tr.fcunit) ? tr.forecast + ':' + tr.fcunit : (tr.forecast || '0')) + ((tr.fcmodel === 'S' && tr.forecast && tr.forecast !== '0') ? ';F=S' : '') + (tr.anmethod ? ';A=' + tr.anmethod + (tr.ansens || '2') : '') + ((tr.fcexplain === '1' && tr.forecast && tr.forecast !== '0') ? ';E=1' : '')
+		+ (tr.budget === '1' ? ';B=1' : '') + ((tr.pltarget !== undefined && tr.pltarget !== '' && isFinite(tr.pltarget)) ? ';T=' + Number(tr.pltarget) : '') + (tr.plgood === 'L' && (tr.pltarget !== '' && tr.pltarget !== undefined || (E && E.traces.some((x) => x.budget === '1'))) ? ';G=L' : '') + plColorsValue(tr);
+	/* the saved value "6:W;A=Z2;E=1" holds the forecast periods, the unit, the anomaly rule (8.4 AN-13 / AN-15) and,
+	   last, whether the plain-language explanation also shows as an on-chart annotation (8.4 sprint 4 / AI-09) */
+	function fcParse(raw) {
+		const m = /^(\d*)(?::([DWMQY]))?(?:;F=(S))?(?:;A=([ZI])([123]))?(?:;E=(1))?(?:;B=(1))?(?:;T=(-?[\d.]+(?:[eE][-+]?\d+)?))?(?:;G=(L))?(?:;K=([0-9a-fA-F]{6})\.([0-9a-fA-F]{6}))?$/.exec(String(raw || '0'));
+		if (!m) return { forecast: String(parseInt(raw, 10) || 0), fcunit: '', fcmodel: '', anmethod: '', ansens: '2', fcexplain: '', budget: '', pltarget: '', plgood: '', plhi: '', pllo: '' };
+		return { forecast: m[1] || '0', fcunit: m[2] || '', fcmodel: m[3] || '', anmethod: m[4] || '', ansens: m[5] || '2', fcexplain: m[6] || '', budget: m[7] || '', pltarget: m[8] || '', plgood: m[9] || '', plhi: m[10] ? '#' + m[10].toLowerCase() : '', pllo: m[11] ? '#' + m[11].toLowerCase() : '' };
+	}
+	const AN_TYPES = ['bar', 'line', 'area'];
+	/* 8.4 sprint 5 / PL-02 budget vs actual: trace 1 is the actual; the budget is a column (kept as an extra trace marked budget, grouped
+	   like trace 1) or a fixed target. Saved on the forecast value: ";B=1" on the budget trace, ";T=5000" and ";G=L" on trace 1. */
+	const PL_TYPES = ['bar', 'line', 'area', 'stack', 'kpichart'];
+	/* 8.4 sprint 5: better / worse colours of the budget (default green / red), saved on trace 1 as ";K=16a34a.dc2626" */
+	const PL_HI = '#16a34a', PL_LO = '#dc2626';
+	function plColorsValue(tr) {
+		if (!E || tr !== E.traces[0] || !plMode()) return '';
+		const hi = (tr.plhi || PL_HI).toLowerCase(), lo = (tr.pllo || PL_LO).toLowerCase();
+		return (hi === PL_HI && lo === PL_LO) ? '' : ';K=' + hi.slice(1) + '.' + lo.slice(1);
+	}
+	function plColorRows() {
+		const t0 = E.traces[0];
+		const row = (label, key, val) => field(esc(strip(label)), `<div class="x-row" style="gap:6px"><input type="color" class="x-color" data-plc="${key}" value="${esc(val)}"><span class="x-mono x-muted" style="font-size:11px">${esc(val)}</span></div>`);
+		return row(t('PL_COLOR_GOOD', 'Better than budget'), 'plhi', t0.plhi || PL_HI) + row(t('PL_COLOR_BAD', 'Worse than budget'), 'pllo', t0.pllo || PL_LO);
+	}
+	function plColorBind(el) {
+		$$('[data-plc]', el).forEach((inp) => inp.addEventListener('input', () => {
+			E.traces[0][inp.dataset.plc] = inp.value;
+			const lab = inp.nextElementSibling; if (lab) lab.textContent = inp.value;
+			dirty(); paintDirty();
+			updateChartSoon();
+		}));
+	}
+	const plTrace = () => E.traces.find((x, k) => k > 0 && x.budget === '1');
+	/* which column of trace 1 holds the numbers: Y normally, X on a horizontal bar chart (the engine swaps X and Y only for horizontal line / area) */
+	function plMeasureAxis(t0) {
+		if (t0.type === 'kpichart') return 'X';
+		const ty = isType(colOf(t0.Y)), tX = isType(colOf(t0.X));
+		if (ty === 'number') return 'Y';
+		if (tX === 'number') return 'X';
+		return (E.p.orientation === 'h' && (t0.type === 'bar' || t0.type === 'stack')) ? 'X' : 'Y';
+	}
+	function plBudgetVal(bt) {
+		const t0 = E.traces[0];
+		if (bt.bval) return bt.bval;
+		if (t0.type === 'kpichart') return bt.X;
+		const lc = colOf(plMeasureAxis(t0) === 'X' ? t0.Y : t0.X);
+		return colOf(bt.Y) !== lc ? bt.Y : bt.X;
+	}
+	function plMode() {
+		const t0 = E.traces[0];
+		if (plTrace()) return 'c:' + colOf(plBudgetVal(plTrace()));
+		return (t0.pltarget !== '' && t0.pltarget !== undefined) || t0.plfixed ? 'T' : '';
+	}
+	function plCols() {
+		const t0 = E.traces[0];
+		const skip = [colOf(t0.X), colOf(t0.Y)].filter(Boolean);
+		const seen = {};
+		return E.options.filter((o) => { const c = colOf(o.value); if (!c || seen[c] || skip.includes(c)) return false; seen[c] = 1; const ty = isType(c); return ty === 'number' || ty === ''; });
+	}
+	/* 8.4 sprint 5 UI (13 Dec): the Budget button in the header turns the budget on and off (light blue = on); everything else is in ONE
+	   Budget card under the traces: Budget from (Column / Fixed target), the column or the target value, Good when, then Chart type and
+	   Legend for a column. A fixed target has no trace of its own (saved as ";T=" on trace 1), so its card is drawn by renderTraces.
+	   The Drill button only shows / hides the Drill box (light blue = open); the box's own "On click" is its off switch. */
+	const plOk = () => { const t0 = E.traces[0]; return PL_TYPES.includes(t0.type) && !(t0.type === 'kpichart' && ['VAR', 'STD'].includes(E.p.kpichartformula)); };
+	function plFields(kpi) {
+		const t0 = E.traces[0];
+		const mode = plMode();
+		const fixed = mode === 'T';
+		const opt = (v, l, on) => `<option value="${esc(v)}"${on ? ' selected' : ''}>${esc(l)}</option>`;
+		const from = kpi ? '' : field(esc(strip(t('PL_FROM', 'Budget from'))), `<select class="x-select x-input-sm" data-pl="from">${opt('C', strip(t('PL_COL_OPT', 'Column')), !fixed)}${opt('T', strip(t('PL_TARGET', 'Fixed target')), fixed)}</select>`);
+		let second;
+		if (fixed) {
+			second = field(esc(strip(t('PL_TARGET_VALUE', 'Target value'))), `<input class="x-input x-input-sm" type="number" step="any" data-pl="pltarget" value="${esc(t0.pltarget || '')}">`);
+		} else {
+			const cur = mode.slice(2);
+			const cols = plCols();
+			if (cur && !cols.find((o) => colOf(o.value) === cur)) cols.unshift({ value: cur, label: cur });
+			second = field(esc(strip(t('PL_COLUMN', 'Budget column'))), `<select class="x-select x-input-sm" data-pl="col">${cols.map((o) => opt(colOf(o.value) || o.value, o.label || colOf(o.value), (colOf(o.value) || o.value) === cur)).join('')}</select>`);
+		}
+		const good = field(esc(strip(t('PL_GOOD', 'Good when'))), `<select class="x-select x-input-sm" data-pl="plgood">${opt('', strip(t('PL_ABOVE', 'At or above budget')), t0.plgood !== 'L')}${opt('L', strip(t('PL_BELOW', 'At or below budget')), t0.plgood === 'L')}</select>`);
+		return from + second + good;
+	}
+	const plHint = () => `<div class="x-help" style="font-size:12px">${esc(strip(t('PL_HINT', 'Green: on or better than budget. Red: worse. Hover a point for the variance.')))}</div>`;
+	function plBind(el) {
+		$$('[data-pl]', el).forEach((inp) => inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => {
+			const k = inp.dataset.pl;
+			if (k === 'from') { if (inp.value === 'T') plSet('T'); else { const c = plCols()[0]; plSet(c ? 'c:' + colOf(c.value) : 'T'); } return; }
+			if (k === 'col') { plSet('c:' + inp.value); return; }
+			E.traces[0][k] = inp.value;
+			dirty(); paintDirty();
+			updateChartSoon();
+		}));
+	}
+	/* header button: on = the first number column not used by trace 1 (or a fixed target when there is none); off = budget removed */
+	function plToggle() {
+		if (plMode()) { plSet(''); return; }
+		const c = plCols()[0];
+		if (c) plSet('c:' + colOf(c.value));
+		else if (E.traces[0].type !== 'kpichart') plSet('T');
+	}
+	/* the card for a fixed target (no trace behind it) */
+	function plTargetCard(no) {
+		if (E.plOpen === undefined) E.plOpen = true;
+		const card = h(`<section class="x-card x-trace${E.plOpen ? '' : ' is-closed'}" data-tr="pl">
+			<div class="x-trace-head" role="button" tabindex="0" aria-expanded="${E.plOpen}">
+				<span class="x-trace-no">${no}</span>
+				<span class="x-trace-name">${tx('PL_BUDGET', 'Budget')}</span>
+				<span class="x-trace-sub">${esc(strip(t('PL_TARGET', 'Fixed target')))}</span>
+				<button class="x-btn x-btn-ghost x-btn-xs x-icon-only" data-a="remove" title="${tx('REMOVE_TRACE')}">${ic('remove', 'i-sm')}</button>
+				${ic('expand_more', 'x-chev i-sm')}
+			</div>
+			<div class="x-trace-body">
+				<div class="x-subtabs" role="tablist"><button type="button" data-pane="data" class="${E.plPane !== 'style' ? 'active' : ''}">${tx('DATA', 'Data')}</button><button type="button" data-pane="style" class="${E.plPane === 'style' ? 'active' : ''}">${tx('STYLE')}</button></div>
+				<div class="x-col st-pane-data" style="gap:10px" ${E.plPane === 'style' ? 'hidden' : ''}>${plFields(false)}${plHint()}</div>
+				<div class="x-col st-pane-style" style="gap:10px" ${E.plPane === 'style' ? '' : 'hidden'}>${plColorRows()}</div>
+			</div>
+		</section>`);
+		$$('.x-subtabs button', card).forEach((b) => b.addEventListener('click', () => {
+			E.plPane = b.dataset.pane;
+			$$('.x-subtabs button', card).forEach((x) => x.classList.toggle('active', x === b));
+			$('.st-pane-data', card).hidden = E.plPane === 'style';
+			$('.st-pane-style', card).hidden = E.plPane !== 'style';
+		}));
+		plColorBind(card);
+		const head = $('.x-trace-head', card);
+		const toggle = (e) => { if (e.target.closest('button')) return; E.plOpen = !E.plOpen; card.classList.toggle('is-closed', !E.plOpen); head.setAttribute('aria-expanded', E.plOpen); };
+		head.addEventListener('click', toggle);
+		head.addEventListener('keydown', (e) => { if (e.key === 'Enter') toggle(e); });
+		$('[data-a="remove"]', card).addEventListener('click', () => plSet(''));
+		plBind(card);
+		return card;
+	}
+	function plShowInit() {
+		if (E.show) return;
+		const p = E.p;
+		/* the Drill box opens by itself when a click on the chart really does something: filter, drill-down, or an enabled drill-through */
+		const dc = drillClick();
+		const ca = dc.cur;
+		E.show = { drill: dc.choices.length > 0 && (ca === 'filter' || ca === 'drilldown' || (ca === 'drillthrough' && !!p.drill_enable)) };
+		if (E.show.drill) E.open.drill = true;
+	}
+	function paintHeadBtns() {
+		if (!E || !E.traces.length) return;
+		plShowInit();
+		const st = { budget: [plOk(), plOk() && plMode() !== ''], drill: [drillClick().choices.length > 0, E.show.drill] };
+		Object.keys(st).forEach((k) => {
+			const b = $(`.x-hbtn[data-sec="${k}"]`);
+			const [can, on0] = st[k];
+			const on = can && on0;
+			if (b) { b.hidden = !can; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+		});
+		const box = $('#st-drill');
+		if (box) box.hidden = !(st.drill[0] && st.drill[1]);
+	}
+	function plSet(v) {
+		const t0 = E.traces[0];
+		const old = plTrace();
+		t0.plfixed = v === 'T';
+		if (v !== 'T') t0.pltarget = '';
+		if (!v.startsWith('c:')) {
+			if (old) E.traces.splice(E.traces.indexOf(old), 1);
+			if (!v) t0.plgood = '';
+		} else {
+			const name = v.slice(2);
+			const o = E.options.find((x) => colOf(x.value) === name);
+			const ref = plMeasureAxis(t0) === 'X' ? t0.X : t0.Y;
+			const val = o ? o.value : String(ref).replace(/\{col\}[^{]*\{\/col\}/i, '{col}' + name + '{/col}');
+			const bt = old || { type: 'line', X: '', Y: '', size: '', text: '', maptype: 'world', tracename: '', yntitle: '', xmodel: '', xsort: '', ymodel: '', ysort: '', forecast: '0', fcunit: '', fcmodel: '', fcexplain: '', anmethod: '', ansens: '2', budget: '1', pltarget: '', plgood: '', color: '#6b7280', open: false, pane: 'data' };
+			const oldName = old ? colOf(plBudgetVal(old)) : '';
+			bt.bval = val;
+			if (!old || !old.tracename || old.tracename === oldName) bt.tracename = name;
+			if (!old) { bt.open = true; E.traces.push(bt); }
+		}
+		plSync();
+		dirty(); paintDirty();
+		renderTraces();
+		updateChart();
+	}
+	/* the budget trace follows trace 1: same X, grouping and sort, never a forecast; a stack chart gets a budget line (a bar would stack) */
+	function plSync() {
+		if (!E || !E.traces.length) return;
+		const t0 = E.traces[0];
+		const bt = plTrace();
+		if (!PL_TYPES.includes(t0.type) || (t0.type === 'kpichart' && ['VAR', 'STD'].includes(E.p.kpichartformula))) {
+			if (bt) E.traces.splice(E.traces.indexOf(bt), 1);
+			t0.pltarget = ''; t0.plgood = ''; t0.plfixed = false;
+			return;
+		}
+		if (!bt) return;
+		E.traces.forEach((x, k) => { if (k > 0 && x !== bt) x.budget = ''; });
+		t0.pltarget = '';
+		const bval = plBudgetVal(bt);
+		bt.bval = bval;
+		let swap = false;
+		if (t0.type === 'kpichart') { bt.type = 'kpichart'; bt.X = bval; bt.Y = bval; }
+		else {
+			if (!TRACE_TYPES.includes(bt.type) || bt.type === 'histogram' || bt.type === 'stack' || bt.type === 'area' || (t0.type === 'stack' && bt.type === 'bar')) bt.type = 'line';
+			if (plMeasureAxis(t0) === 'Y') { bt.X = t0.X; bt.Y = bval; }
+			else if (bt.type === 'bar') { bt.X = bval; bt.Y = t0.Y; }   // horizontal bars: numbers on X
+			else { bt.X = t0.Y; bt.Y = bval; swap = true; }   // a horizontal budget line: the engine swaps X and Y back
+		}
+		const pair = { xmodel: 'ymodel', ymodel: 'xmodel', xsort: 'ysort', ysort: 'xsort' };
+		['xmodel', 'xsort', 'ymodel', 'ysort'].forEach((k) => { bt[k] = t0[swap ? pair[k] : k]; });
+		bt.forecast = '0'; bt.fcunit = ''; bt.fcmodel = ''; bt.fcexplain = ''; bt.anmethod = ''; bt.pltarget = ''; bt.plgood = '';
+	}
 	function analyticsHtml(tr) {
-		const open = tr.xmodel || tr.xsort || tr.ymodel || tr.ysort || (tr.forecast && tr.forecast !== '0');
+		const open = tr.xmodel || tr.xsort || tr.ymodel || tr.ysort || (tr.forecast && tr.forecast !== '0') || tr.anmethod ;
+		const anFree = S.edition === 'FREE';
+		const anOff = anFree || !AN_TYPES.includes(tr.type);
+		const fcgid = 'fce' + Math.random().toString(36).slice(2, 8);
+		const fcExplainOff = !tr.forecast || tr.forecast === '0';
 		return `<details class="x-collapse-d x-an" ${open ? 'open' : ''}>
 			<summary class="x-label" style="cursor:pointer;padding:6px 0">${ic('analytics', 'i-xs')} ${tx('DATA_ANALYSIS')}</summary>
 			<div class="x-col" style="gap:8px;padding-top:6px">
-				<div class="x-an-row"><span class="x-axis-tag">Y</span><div class="x-an-f"><label>Summarise</label><select class="x-select x-input-sm" data-an="ymodel"></select></div><div class="x-an-f"><label>Sort</label><select class="x-select x-input-sm" data-an="ysort"></select></div></div>
-				<div class="x-an-row"><span class="x-axis-tag">X</span><div class="x-an-f"><label>Group by</label><select class="x-select x-input-sm" data-an="xmodel"></select></div><div class="x-an-f"><label>Sort</label><select class="x-select x-input-sm" data-an="xsort"></select></div></div>
+				<div class="x-an-row"><span class="x-axis-tag">Y</span><div class="x-an-f"><label>${tx('AN_SUMMARISE', 'Summarise')}</label><select class="x-select x-input-sm" data-an="ymodel"></select></div><div class="x-an-f"><label>${tx('AN_SORT', 'Sort')}</label><select class="x-select x-input-sm" data-an="ysort"></select></div></div>
+				<div class="x-an-row"><span class="x-axis-tag">X</span><div class="x-an-f"><label>${tx('DR_BY', 'Group by')}</label><select class="x-select x-input-sm" data-an="xmodel"></select></div><div class="x-an-f"><label>${tx('AN_SORT', 'Sort')}</label><select class="x-select x-input-sm" data-an="xsort"></select></div></div>
 				<div class="x-an-hint x-help"></div>
-				<div class="x-field x-field-inline"><label>${tx('FORECAST')}</label><input class="x-input x-input-sm" type="number" min="0" max="10" data-an="forecast" value="${esc(tr.forecast || '0')}" style="width:80px"></div>
+				<div class="x-field x-field-inline"><label>${tx('FORECAST')}</label><input class="x-input x-input-sm" type="number" min="0" max="24" data-an="forecast" value="${esc(tr.forecast || '0')}" style="width:80px"><select class="x-select x-input-sm" data-an="fcunit" style="width:100px;margin-inline-start:6px" title="${tx('FORECAST')}">${fcUnits().map(([v, l]) => `<option value="${v}"${(tr.fcunit || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select><select class="x-select x-input-sm" data-an="fcmodel" style="width:140px;margin-inline-start:6px" title="${esc(strip(t('FC_MODEL', 'Forecast model')))}"><option value="">${esc(strip(t('FC_LINE', 'Straight line')))}</option><option value="S"${tr.fcmodel === 'S' ? ' selected' : ''}>${esc(strip(t('FC_SEASON', 'Trend + season')))}</option></select></div>
+				<div class="x-field x-field-inline x-field-inline-lg"><label>${tx('AI09_FC_EXPLAIN', 'Explain in plain text')}</label><div class="x-seg" role="radiogroup">${[['1', tx('YES')], ['', tx('NO')]].map(([v, l]) => `<label><input type="radio" name="${fcgid}" data-an="fcexplain" value="${v}" ${(tr.fcexplain || '') === v ? 'checked' : ''}${fcExplainOff ? ' disabled' : ''}><span>${l}</span></label>`).join('')}</div></div>
+				<div class="x-field x-field-inline" title="${anFree ? esc(strip(t('UPGRADE_LICENSE'))) : ''}"><label>${anFree ? DIAMOND + ' ' : ''}${esc(strip(t('AN_ANOMALY', 'Anomalies')))}</label><select class="x-select x-input-sm" data-an="anmethod" style="width:120px"${anOff ? ' disabled' : ''}><option value="">${esc(strip(t('AN_OFF', 'Off')))}</option><option value="Z"${tr.anmethod === 'Z' ? ' selected' : ''}>${esc(strip(t('AN_Z', 'Z-score')))}</option><option value="I"${tr.anmethod === 'I' ? ' selected' : ''}>${esc(strip(t('AN_IQR', 'IQR rule')))}</option></select><select class="x-select x-input-sm" data-an="ansens" style="width:100px;margin-inline-start:6px"${anOff || !tr.anmethod ? ' disabled' : ''} title="${esc(strip(t('AN_SENS', 'Sensitivity')))}"><option value="1"${tr.ansens === '1' ? ' selected' : ''}>${esc(strip(t('AN_LOW', 'Low')))}</option><option value="2"${(tr.ansens || '2') === '2' ? ' selected' : ''}>${esc(strip(t('AN_NORMAL', 'Normal')))}</option><option value="3"${tr.ansens === '3' ? ' selected' : ''}>${esc(strip(t('AN_HIGH', 'High')))}</option></select></div>
 			</div></details>`;
 	}
 
@@ -3185,7 +4089,7 @@
 		let list;
 		if (ax === 'y') list = ty === 'number' || ty === '' ? NUM_MODELS : (ty === 'date' ? [GROUP_EACH].concat(DATE_MODELS) : [GROUP_EACH]);
 		else list = ty === 'date' ? [GROUP_EACH].concat(DATE_MODELS) : (ty === 'number' ? [GROUP_EACH].concat(NUM_MODELS) : [GROUP_EACH]);
-		if (cur && !list.find((m) => m[0] === cur)) list = list.concat([[cur, cur === 'GRP' ? 'Each value' : cur]]);   // keep a saved value we cannot check
+		if (cur && !list.find((m) => m[0] === cur)) list = list.concat([[cur, cur === 'GRP' ? GROUP_EACH[1] : cur]]);   // keep a saved value we cannot check
 		return list;
 	}
 
@@ -3194,11 +4098,13 @@
 		const tX = isType(nameX), tY = isType(nameY);
 		const m = (ax) => $(`[data-an="${ax}"]`, el);
 		if (!m('xmodel')) return;
+		anLocalize();
+		const NONE = `<option value="">${tx('XF_NONE', 'None')}</option>`;
 		const yList = anOptions('y', tY, tr.ymodel);
-		m('ymodel').innerHTML = `<option value="">None</option>` + yList.map(([v, l]) => `<option value="${v}"${tr.ymodel === v ? ' selected' : ''} title="${l}(${esc(nameY)})">${l}</option>`).join('');
+		m('ymodel').innerHTML = NONE + yList.map(([v, l]) => `<option value="${v}"${tr.ymodel === v ? ' selected' : ''} title="${l}(${esc(nameY)})">${l}</option>`).join('');
 		const xList = anOptions('x', tX, tr.xmodel);
-		m('xmodel').innerHTML = `<option value="">None</option>` + xList.map(([v, l]) => `<option value="${v}"${tr.xmodel === v ? ' selected' : ''}>${l}</option>`).join('');
-		const sortOpts = (cur, ty) => `<option value="">None</option><option value="ASC"${cur === 'ASC' ? ' selected' : ''}>${ty === 'date' ? 'Oldest first' : 'Low → High'}</option><option value="DSC"${cur === 'DSC' ? ' selected' : ''}>${ty === 'date' ? 'Newest first' : 'High → Low'}</option>`;
+		m('xmodel').innerHTML = NONE + xList.map(([v, l]) => `<option value="${v}"${tr.xmodel === v ? ' selected' : ''}>${l}</option>`).join('');
+		const sortOpts = (cur, ty) => `${NONE}<option value="ASC"${cur === 'ASC' ? ' selected' : ''}>${ty === 'date' ? tx('AN_OLDEST', 'Oldest first') : tx('AN_LOWHIGH', 'Low → High')}</option><option value="DSC"${cur === 'DSC' ? ' selected' : ''}>${ty === 'date' ? tx('AN_NEWEST', 'Newest first') : tx('AN_HIGHLOW', 'High → Low')}</option>`;
 		m('ysort').innerHTML = sortOpts(tr.ysort, tY);
 		m('xsort').innerHTML = sortOpts(tr.xsort, tX);
 		/* the engine only sorts number or date values */
@@ -3206,14 +4112,37 @@
 		m('ysort').disabled = tY === 'string' && !tr.ysort;
 		const fc = $('[data-an="forecast"]', el);
 		if (fc) fc.disabled = tX !== 'date' && !(tr.forecast && tr.forecast !== '0');
+		const asEl = $('[data-an="ansens"]', el);
+		if (asEl && S.edition !== 'FREE' && AN_TYPES.includes(tr.type)) asEl.disabled = !tr.anmethod;
+		const fu = $('[data-an="fcunit"]', el);
+		if (fu) fu.disabled = !tr.forecast || tr.forecast === '0';
+		const fm = $('[data-an="fcmodel"]', el);
+		if (fm) fm.disabled = !tr.forecast || tr.forecast === '0';
+		const fes = $$('[data-an="fcexplain"]', el);
+		if (fes.length) {
+			const feOff = !tr.forecast || tr.forecast === '0';
+			fes.forEach((r) => { r.disabled = feOff; if (feOff) r.checked = r.value === ''; });
+			if (feOff && tr.fcexplain) tr.fcexplain = '';
+		}
 		/* plain-language summary of what the chart will show */
 		const NUMS = NUM_MODELS.map((x) => x[0]);
 		const lab = (v) => (NUM_MODELS.concat(DATE_MODELS, [GROUP_EACH]).find((x) => x[0] === v) || [v, v])[1];
 		let hint = '';
-		if (NUMS.includes(tr.ymodel) && tr.xmodel) hint = `${lab(tr.ymodel)} of <b>${esc(nameY)}</b> for ${tr.xmodel === 'GRP' ? 'each' : 'each ' + lab(tr.xmodel).toLowerCase() + ' of'} <b>${esc(nameX)}</b>`;
-		else if (NUMS.includes(tr.ymodel)) hint = `One total: ${lab(tr.ymodel)} of <b>${esc(nameY)}</b> (choose a Group by to get one bar per ${esc(nameX)})`;
-		else if (NUMS.includes(tr.xmodel) && tr.ymodel) hint = `${lab(tr.xmodel)} of <b>${esc(nameX)}</b> for each <b>${esc(nameY)}</b>`;
-		else if (tr.xmodel && !tr.ymodel) hint = `Choose how to summarise <b>${esc(nameY)}</b> (e.g. SUM) to group by ${esc(nameX)}`;
+		const bY = `<b>${esc(nameY)}</b>`, bX = `<b>${esc(nameX)}</b>`;
+		if (NUMS.includes(tr.ymodel) && tr.xmodel) hint = tr.xmodel === 'GRP' ? anFmt('AN_H_EACH', '{m} of {y} for each {x}', { m: lab(tr.ymodel), y: bY, x: bX }) : anFmt('AN_H_EACHG', '{m} of {y} for each {g} of {x}', { m: lab(tr.ymodel), y: bY, g: lab(tr.xmodel).toLowerCase(), x: bX });
+		else if (NUMS.includes(tr.ymodel)) hint = anFmt('AN_H_TOTAL', 'One total: {m} of {y} (choose a Group by to get one bar per {x})', { m: lab(tr.ymodel), y: bY, x: esc(nameX) });
+		else if (NUMS.includes(tr.xmodel) && tr.ymodel) hint = anFmt('AN_H_XY', '{m} of {x} for each {y}', { m: lab(tr.xmodel), x: bX, y: bY });
+		else if (tr.xmodel && !tr.ymodel) hint = anFmt('AN_H_CHOOSE', 'Choose how to summarise {y} (e.g. SUM) to group by {x}', { y: bY, x: esc(nameX) });
+		/* 8.4 sprint 4 / AI-09: one more plain-language line when a forecast is on. The real trend/season/band
+		   numbers are only known once the chart renders server-side, so this just names the method; the computed
+		   explanation itself always rides along on the forecast line's hover tooltip, and - when "Explain in plain
+		   text" above is on - also shows on the chart as a highlighted annotation (both added in inc/dashboard_dist*.php). */
+		if (tr.forecast && tr.forecast !== '0') {
+			const fcSentence = tr.fcmodel === 'S'
+				? tx('AI09_FC_SEASON_HINT', 'A trend + season forecast with a confidence band will be added.')
+				: tx('AI09_FC_LINE_HINT', 'A straight-line forecast based on the historical trend will be added.');
+			hint = hint ? hint + ' ' + fcSentence : fcSentence;
+		}
 		const h = $('.x-an-hint', el);
 		if (h) { h.innerHTML = hint; h.hidden = !hint; }
 	}
@@ -3224,7 +4153,9 @@
 		const NUMS = NUM_MODELS.map((x) => x[0]);
 		$$('[data-an]', el).forEach((inp) => inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => {
 			const k = inp.dataset.an;
-			tr[k] = inp.value;
+			if (k === 'plsrc') { plSet(inp.value); return; }
+			tr[k] = inp.type === 'checkbox' ? (inp.checked ? '1' : '') : inp.value;
+			if (k === 'pltarget' || k === 'plgood') { dirty(); paintDirty(); updateChartSoon(); return; }
 			if ((k === 'xsort' || k === 'ysort') && inp.value) {
 				const other = k === 'xsort' ? 'ysort' : 'xsort';
 				tr[other] = '';
@@ -3263,7 +4194,9 @@
 					<input class="x-input x-input-sm" type="number" min="1" data-s="total_width" value="${esc(p.total_width)}" style="width:64px"></div>`)}</div>`;
 			}
 		}
+		if (i > 0 && tr.budget === '1') html += plColorRows();   // 8.4 sprint 5
 		el.innerHTML = html;
+		plColorBind(el);
 		$$('[data-s]', el).forEach((inp) => inp.addEventListener('input', () => {
 			const k = inp.dataset.s;
 			if (k === 'color') tr.color = inp.value; else E.p[k] = inp.value;
@@ -3317,7 +4250,7 @@
 		E.traces.forEach((tr) => { tr.open = false; });
 		E.traces.push({
 			type: t0.type === 'box' ? 'box' : 'area', X: t0.X, Y: t0.Y, size: t0.size, text: t0.text, maptype: 'world', tracename: '', yntitle: '',
-			xmodel: '', xsort: '', ymodel: '', ysort: '', forecast: '0', color, open: true, pane: 'data',
+			xmodel: '', xsort: '', ymodel: '', ysort: '', forecast: '0', fcunit: '', fcmodel: '', fcexplain: '', anmethod: '', ansens: '2', budget: '', pltarget: '', plgood: '', color, open: true, pane: 'data',
 		});
 		dirty(); paintDirty();
 		renderTraces();
@@ -3388,9 +4321,9 @@
 	function drillClick() {
 		const choices = [];
 		if (E.d.inPage || E.d.hasPages) choices.push('drillthrough');
-		if (['YEAR', 'QTR', 'MON'].includes(E.traces[0].xmodel)) choices.push('drilldown');
+		if (['YEAR', 'QTR', 'MON'].includes(E.traces[0].xmodel)) choices.push('drilldown');   // WEEK and DAY are the lowest levels
 		/* 8.3 AN-04: a click on a bar / slice / point filters the other charts (category X axis only; a date axis drills down) */
-		if (['bar', 'line', 'area', 'pie', 'donut', 'stack'].includes(E.traces[0].type) && !['YEAR', 'QTR', 'MON', 'DAY'].includes(E.traces[0].xmodel)) {
+		if (['bar', 'line', 'area', 'pie', 'donut', 'stack'].includes(E.traces[0].type) && !['YEAR', 'QTR', 'MON', 'DAY', 'WEEK'].includes(E.traces[0].xmodel)) {
 			if (!choices.length) choices.push('none');
 			choices.push('filter');
 		}
@@ -3437,7 +4370,7 @@
 			if (!dc.choices.length) {
 				dh.innerHTML = '';
 			} else {
-				dh.innerHTML = collapsible('st-drill-sec', tx('DRILLTHROUGH'), 'account_tree', `
+				dh.innerHTML = collapsible('st-drill-sec', tx('DRILL', 'Drill'), 'alt_route', `
 					${clickSel}
 					${drillOptsHtml}`, 'drill');
 				bindCollapse(dh);
@@ -3450,6 +4383,7 @@
 				}));
 			}
 		}
+		paintHeadBtns();
 		/* properties */
 		const ph = $('#st-props');
 		if (!ph) return;
@@ -3697,13 +4631,14 @@
 		const empty = $('#st-empty');
 		if (!stage) return;
 		if (!(E.traces[0].X || t0 === 'charttable')) { stage.innerHTML = ''; if (empty) empty.hidden = false; return; }
+		plSync();
 		const body = {
 			col: E.col,
 			type: typeValues(),
-			xvalues: E.traces.map((tr) => tr.X), yvalues: E.traces.map((tr) => tr.Y),
+			xvalues: E.traces.map((tr) => tr.X), yvalues: E.traces.map((tr) => (t0 === 'kpichart' ? tr.X : tr.Y)),   // a KPI has one field (a template leaves its sample Y behind)
 			xmodel: E.traces.map((tr) => tr.xmodel), xsort: E.traces.map((tr) => tr.xsort),
 			ymodel: E.traces.map((tr) => tr.ymodel), ysort: E.traces.map((tr) => tr.ysort),
-			forecastvalue: E.traces.map((tr) => tr.forecast || '0'),
+			forecastvalue: E.traces.map(fcValue),
 			sizevalues: E.traces.map((tr) => tr.size), textvalues: E.traces.map((tr) => tr.text),
 			tracenamevalues: E.traces.map((tr) => tr.tracename), yntitlevalues: E.traces.map((tr) => tr.yntitle),
 			colorvalues: E.traces.map((tr) => colorOut(tr.color)),
@@ -3800,18 +4735,19 @@
 
 	// ------------------------------------------------------- save / clear
 	function saveBody() {
+		plSync();
 		const p = E.p;
 		const d = E.d;
 		const t0 = E.traces[0].type;
 		const body = {
 			col: E.col,
-			X: E.traces.map((tr) => tr.X), Y: E.traces.map((tr) => tr.Y), type: E.traces.map((tr) => tr.type),
+			X: E.traces.map((tr) => tr.X), Y: E.traces.map((tr) => (t0 === 'kpichart' ? tr.X : tr.Y)), type: E.traces.map((tr) => tr.type),
 			query: E.queries,
 			size: E.traces.map((tr) => tr.size), text: E.traces.map((tr) => tr.text), maptype: E.traces.map((tr) => tr.maptype || 'world'),
 			tracename: E.traces.map((tr) => tr.tracename), yntitle: E.traces.map((tr) => tr.yntitle),
 			color: E.traces.map((tr) => tr.color || '#ffffff'),
 			chart_font_color: [p.chart_font_color], chart_bg_color: [p.chart_bg_color], chart_border_color: p.border_color,
-			borderwidth: p.borderwidth, forecast: E.traces.map((tr) => tr.forecast || '0'),
+			borderwidth: p.borderwidth, forecast: E.traces.map(fcValue),
 			title: p.title, name: p.name, csvdata: p.csvdata, xaxistitle: p.xaxistitle, yaxistitle: p.yaxistitle,
 			height: p.height, tablefontsize: p.tablefontsize, total_width: p.total_width, total_show: p.total_show,
 			width: p.width, datalabel: p.datalabel, showgrid: p.showgrid, showline: p.showline, orientation: p.orientation,
@@ -3862,12 +4798,20 @@
 		} catch (err) { errToast(err); }
 	}
 
+	/* 8.4 DN-03: a per-column request counter so a slow/late drilldown response can never overwrite a newer one.
+	   Repro that this fixes: click a bar -> its fetch is still in flight -> click again (or via the breadcrumb)
+	   before the first one returns -> the first (now stale) response used to land last and silently undo the second
+	   click, making the chart look like it "didn't drill down" even though the newer request had already succeeded. */
+	window.DB_DD_SEQ = window.DB_DD_SEQ || {};
+
 	// 8.3 DN-01: drill-down panel swap — called by click handler in dashboard_dist.php
 	async function db_panel_drilldown(col, state, noRollback) {
 		const panel = document.querySelector(`.x-panel[data-i="${col}"]`);
 		if (!panel) return;
 		const body = panel.querySelector('.result');
 		if (!body) return;
+		const mySeq = (window.DB_DD_SEQ[col] = (window.DB_DD_SEQ[col] || 0) + 1);
+		body.classList.add('x-dd-loading');
 		try {
 			const r = await api('drilldown', {
 				body: {
@@ -3876,6 +4820,7 @@
 					crumbs: JSON.stringify(state.crumbs)
 				}
 			});
+			if (window.DB_DD_SEQ[col] !== mySeq) return;   // a newer drilldown call has since superseded this one — drop it
 			if (r && r.html) {
 				runHtml(body, r.html);
 				document.dispatchEvent(new CustomEvent('db:drilldown:done', {
@@ -3883,6 +4828,7 @@
 				}));
 			}
 		} catch (err) {
+			if (window.DB_DD_SEQ[col] !== mySeq) return;   // stale error from a call that's no longer the latest
 			errToast(err);
 			/* a level that cannot be drawn must not leave a blank chart behind: step back to the last level that worked */
 			if (!noRollback && state && state.crumbs && state.crumbs.length) {
@@ -3891,6 +4837,8 @@
 				if (state.crumbs.length) { await db_panel_drilldown(col, state, true); ddPaintBar(col); }
 				else await ddResetServer(col);
 			}
+		} finally {
+			if (window.DB_DD_SEQ[col] === mySeq) body.classList.remove('x-dd-loading');
 		}
 	}
 	// expose globally so dashboard_dist.php inline click handler can call it
@@ -4037,7 +4985,229 @@
 			} catch (err) { errToast(err); setBtnBusy(btn, false); }
 		});
 		leaveGuard = async () => !T.dirty || confirmBox(tx('LEAVE_UNSAVED', 'You have unsaved changes. Leave this screen?'), { title: tx('THEME'), icon: ic('warning'), danger: true, ok: tx('CONFIRM_YES') });
+	}	// ============================================================ 8.4 EN-02: users, roles, SMTP, password reset
+	/* on-premises only. Admin: the Users screen and the SMTP tab. Viewer: opens and filters only. */
+	const isViewer = () => !!(S.boot && S.boot.user && S.boot.user.role === 'viewer');
+	const ROLES = [['editor', 'USR_ROLE_EDITOR', 'Editor', 'USR_ROLE_EDITOR_D', 'Builds, saves and shares their own dashboards'], ['viewer', 'USR_ROLE_VIEWER', 'Viewer', 'USR_ROLE_VIEWER_D', 'Opens and filters dashboards only']];
+	const roleName = (r) => r === 'admin' ? tx('USR_ROLE_ADMIN', 'Administrator') : r === 'viewer' ? tx('USR_ROLE_VIEWER', 'Viewer') : tx('USR_ROLE_EDITOR', 'Editor');
+	const uAlert = (host, html, ok) => { host.innerHTML = html ? `<div class="x-alert ${ok ? 'x-alert-success' : 'x-alert-danger'}">${ic(ok ? 'check_circle' : 'error')}<div>${html}</div></div>` : ''; };
+
+	/* shows a temporary password once, with a copy button */
+	function showTemp(name, temp, mailed) {
+		const body = h(`<div class="x-col" style="gap:12px">
+			<p style="margin:0;color:var(--muted)">${esc(tx('USR_TEMP_NOTE', 'Share it with the person. They must choose a new password when they sign in.'))}</p>
+			<div class="x-field"><label>${tx('USER')}</label><input class="x-input" value="${esc(name)}" readonly></div>
+			<div class="x-field"><label>${tx('USR_TEMP', 'Temporary password')}</label>
+				<div class="x-input-group"><input class="x-input x-mono" value="${esc(temp)}" readonly>
+				<button type="button" class="x-btn x-btn-ghost x-btn-sm x-input-btn" data-copy>${ic('content_copy', 'i-sm')}</button></div></div>
+			${mailed ? `<div class="x-alert x-alert-success">${ic('check_circle')}<div>${esc(tx('USR_MAILED', 'The password was also sent by e-mail.'))}</div></div>` : ''}
+		</div>`);
+		$('[data-copy]', body).addEventListener('click', () => { try { navigator.clipboard.writeText(temp); toast(tx('COPIED', 'Copied')); } catch (e) { /* select by hand */ } });
+		modal({ title: tx('USR_TEMP', 'Temporary password'), icon: ic('key'), size: 'sm', body, foot: `<button class="x-btn x-btn-primary" data-close>${tx('CLOSE')}</button>` });
 	}
+
+	/* add / edit one user; done() refreshes the list */
+	function userForm(u, d, done) {
+		const isNew = !u;
+		u = u || { id: '', username: '', email: '', role: 'editor', status: 'active' };
+		const isAdm = u.role === 'admin';
+		const body = h(`<form class="x-col" style="gap:14px" autocomplete="off" novalidate>
+			<div class="x-msg"></div>
+			<div class="x-field"><label for="uf-user">${tx('USER')}</label><input class="x-input" id="uf-user" name="username" value="${esc(u.username)}" autocomplete="off" ${isAdm ? 'readonly' : ''} maxlength="50" required></div>
+			<div class="x-field"><label for="uf-mail">${esc(tx('USR_EMAIL', 'E-mail (optional)'))}</label><input class="x-input" type="email" id="uf-mail" name="email" value="${esc(u.email)}" autocomplete="off"></div>
+			${isAdm ? '' : `<div class="x-field"><label for="uf-role">${esc(tx('USR_ROLE', 'Role'))}</label>
+				<select class="x-select" id="uf-role" name="role">${ROLES.map(([v, k, f]) => `<option value="${v}" ${u.role === v ? 'selected' : ''}>${esc(tx(k, f))}</option>`).join('')}</select>
+				<p class="x-help" id="uf-roled" style="margin:4px 0 0"></p></div>`}
+			<div class="x-field"><label for="uf-pass">${esc(isNew ? tx('PASSWORD') : tx('USR_PASS_NEW', 'New password'))}</label>
+				<div class="x-input-group"><input class="x-input" type="password" id="uf-pass" name="mypassword" autocomplete="new-password" placeholder="${esc(isNew ? tx('USR_PASS_HINT', 'Leave empty to create a temporary password') : '')}">
+				<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="uf-pass" aria-label="Show password">${ic('visibility')}</button></div>
+				${isNew ? '' : `<p class="x-help" style="margin:4px 0 0">${esc(tx('USR_PASS_EDIT_HINT', 'Leave empty to keep the password. A new one must be changed at the next sign-in.'))}</p>`}</div>
+			${isAdm ? '' : `<div class="x-row x-between" style="padding-top:8px;border-top:1px solid var(--border)"><span><b>${esc(tx('USR_BLOCKED', 'Blocked'))}</b><br><span class="x-help">${esc(tx('USR_BLOCK_NOTE', 'A blocked person is signed out on the next action and cannot sign in.'))}</span></span>
+				<label class="x-switch"><input type="checkbox" name="blocked" ${u.status === 'blocked' ? 'checked' : ''}><span class="x-track"></span><span class="x-sr">${esc(tx('USR_BLOCKED', 'Blocked'))}</span></label></div>`}
+			<button type="submit" hidden></button>
+		</form>`);
+		bindEyes(body);
+		const msg = $('.x-msg', body);
+		const roleHint = () => { const sel = $('#uf-role', body); if (!sel) return; const r = ROLES.find((x) => x[0] === sel.value); $('#uf-roled', body).textContent = r ? tx(r[3], r[4]) : ''; };
+		if ($('#uf-role', body)) { $('#uf-role', body).addEventListener('change', roleHint); roleHint(); }
+		const submit = async () => {
+			if (!body.username.value.trim()) { uAlert(msg, esc(tx('USR_NAME_REQUIRED', 'Enter a user name.'))); return; }
+			const fd = new FormData();
+			fd.append('id', u.id);
+			fd.append('username', body.username.value.trim());
+			fd.append('email', body.email.value.trim());
+			fd.append('role', body.role ? body.role.value : u.role);
+			fd.append('status', body.blocked && body.blocked.checked ? 'blocked' : 'active');
+			fd.append('mypassword', body.mypassword.value);
+			const btn = $('[data-ok]', m.el);
+			setBtnBusy(btn, true);
+			try {
+				const r = await api('user_save', { body: fd });
+				m.close();
+				done();
+				if (r.temp) showTemp(body.username.value.trim(), r.temp, false);
+				else toast(strip(r.message || t('USERADDED')));
+			} catch (e) { uAlert(msg, esc(strip(e.message))); setBtnBusy(btn, false); }
+		};
+		body.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+		const m = modal({
+			title: isNew ? tx('ADDUSER') : tx('USR_EDIT', 'Edit user'), icon: ic(isNew ? 'person_add' : 'person'), size: 'sm', body,
+			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-ok>${ic('save', 'i-sm')}${tx('SAVE')}</button>`,
+		});
+		$('[data-ok]', m.el).addEventListener('click', submit);
+		setTimeout(() => (isNew ? body.username : body.email).focus(), 60);
+	}
+
+	/* the Users screen (administrator) */
+	async function showUsers() {
+		let d;
+		try { d = await api('users_list'); } catch (e) { errToast(e); return; }
+		const body = h('<div class="x-col" style="gap:12px"><div class="x-msg"></div><div class="x-usr-list"></div></div>');
+		const paint = () => {
+			const list = $('.x-usr-list', body);
+			const left = d.limit ? Math.max(0, d.limit - d.users.length) : -1;
+			list.innerHTML = `<div class="x-table-wrap"><table class="x-table x-usr"><thead><tr>
+				<th>${tx('USER')}</th><th>${esc(tx('USR_EMAIL_SHORT', 'E-mail'))}</th><th>${esc(tx('USR_ROLE', 'Role'))}</th><th>${esc(tx('USR_STATUS', 'Status'))}</th><th></th></tr></thead><tbody>
+				${d.users.map((u) => `<tr data-id="${esc(u.id)}">
+					<td><b>${esc(u.username)}</b>${u.id === d.me ? ` <span class="x-muted">(${esc(tx('USR_YOU', 'you'))})</span>` : ''}</td>
+					<td class="x-muted">${u.email ? esc(u.email) : '—'}</td>
+					<td><span class="x-badge ${u.role === 'admin' ? 'brand' : ''}">${esc(roleName(u.role))}</span></td>
+					<td>${u.status === 'blocked' ? `<span class="x-badge bad">${esc(tx('USR_BLOCKED', 'Blocked'))}</span>` : `<span class="x-badge ok">${esc(tx('USR_ACTIVE', 'Active'))}</span>`}${u.must ? ` <span class="x-badge warn" title="${esc(tx('USR_MUST', 'Must choose a new password'))}">${ic('key', 'i-xs')}</span>` : ''}</td>
+					<td style="text-align:end;white-space:nowrap">
+						<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" data-a="edit" title="${tx('EDIT')}">${ic('edit', 'i-sm')}</button>
+						${u.id === d.me ? '' : `<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" data-a="reset" title="${esc(tx('USR_RESET', 'Reset password'))}">${ic('key', 'i-sm')}</button>
+						<button class="x-btn x-btn-ghost x-btn-sm x-icon-only" data-a="del" title="${tx('DELETE')}" style="color:var(--danger)">${ic('delete', 'i-sm')}</button>`}
+					</td></tr>`).join('')}</tbody></table></div>
+				<p class="x-help" style="margin:8px 0 0">${d.limit ? esc(tx('USR_LIMIT', '{n} of {max} users').replace('{n}', d.users.length).replace('{max}', d.limit)) : esc(tx('USR_COUNT', '{n} users').replace('{n}', d.users.length))}</p>`;
+			$$('tr[data-id]', list).forEach((row) => {
+				const u = d.users.find((x) => x.id === row.dataset.id);
+				$('[data-a="edit"]', row).addEventListener('click', () => userForm(u, d, reload));
+				const rs = $('[data-a="reset"]', row);
+				if (rs) rs.addEventListener('click', () => resetUser(u));
+				const dl = $('[data-a="del"]', row);
+				if (dl) dl.addEventListener('click', async () => {
+					const ok = await confirmBox(esc(tx('USR_DELETE_Q', 'Remove {n}? Their dashboards and data stay on the server.').replace('{n}', u.username)), { title: tx('DELETE'), icon: ic('delete'), danger: true, ok: tx('DELETE') });
+					if (!ok) return;
+					try { await api('user_delete', { body: { id: u.id } }); reload(); } catch (e) { errToast(e); }
+				});
+			});
+			const add = $('[data-add]', m.el);
+			if (add) add.disabled = left === 0;
+		};
+		const reload = async () => { try { d = await api('users_list'); paint(); } catch (e) { errToast(e); } };
+		const resetUser = async (u) => {
+			const canMail = !!(u.email && d.smtp);
+			const ok = await confirmBox(esc(tx('USR_RESET_Q', 'Create a new temporary password for {n}?').replace('{n}', u.username)) + (canMail ? '' : ''), { title: tx('USR_RESET', 'Reset password'), icon: ic('key'), ok: tx('USR_RESET', 'Reset password') });
+			if (!ok) return;
+			try {
+				const r = await api('user_reset', { body: { id: u.id, email: canMail ? '1' : '0' } });
+				reload();
+				showTemp(u.username, r.temp, r.mailed);
+			} catch (e) { errToast(e); }
+		};
+		const m = modal({
+			title: tx('USR_USERS', 'Users'), icon: ic('person'), size: 'lg', body,
+			foot: `<button class="x-btn" data-close>${tx('CLOSE')}</button><button class="x-btn x-btn-primary" data-add>${ic('person_add', 'i-sm')}${tx('ADDUSER')}</button>`,
+		});
+		$('[data-add]', m.el).addEventListener('click', () => userForm(null, d, reload));
+		paint();
+	}
+
+	/* the SMTP tab of Settings (administrator): the values live in config.php, the password is never sent back */
+	async function smtpPane(pane) {
+		let d;
+		try { d = await api('smtp_get'); } catch (e) { pane.innerHTML = `<div class="x-alert x-alert-danger">${ic('error')}<div>${esc(e.message)}</div></div>`; return; }
+		pane.innerHTML = `<p class="x-help" style="margin:0 0 12px">${esc(tx('SMTP_HELP', 'Used to send password reset e-mails. Saved in config.php, never in a data file.'))}</p>
+			<div class="x-msg"></div>
+			<div class="x-col" style="gap:12px">
+				<div class="x-row" style="gap:10px"><div class="x-field" style="flex:1"><label for="sm-host">${tx('HOST')}</label><input class="x-input" id="sm-host" value="${esc(d.host)}" placeholder="smtp.example.com" autocomplete="off"></div>
+					<div class="x-field" style="width:110px"><label for="sm-port">${esc(tx('SMTP_PORT', 'Port'))}</label><input class="x-input" id="sm-port" type="number" min="1" max="65535" value="${esc(d.port)}"></div></div>
+				<div class="x-field"><label for="sm-sec">${esc(tx('SMTP_SECURITY', 'Security'))}</label>
+					<select class="x-select" id="sm-sec"><option value="tls">STARTTLS (587)</option><option value="ssl">SSL/TLS (465)</option><option value="none">${esc(tx('SMTP_NONE', 'None'))}</option></select></div>
+				<div class="x-row" style="gap:10px"><div class="x-field" style="flex:1"><label for="sm-user">${tx('USER')}</label><input class="x-input" id="sm-user" value="${esc(d.user)}" autocomplete="off"></div>
+					<div class="x-field" style="flex:1"><label for="sm-pass">${tx('PASSWORD')}</label><div class="x-input-group"><input class="x-input" type="password" id="sm-pass" autocomplete="new-password" placeholder="${d.passSet ? '••••••••' : ''}">
+					<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="sm-pass" aria-label="Show password">${ic('visibility')}</button></div></div></div>
+				<div class="x-row" style="gap:10px"><div class="x-field" style="flex:1"><label for="sm-from">${esc(tx('SMTP_FROM', 'From address'))}</label><input class="x-input" id="sm-from" type="email" value="${esc(d.from)}" autocomplete="off"></div>
+					<div class="x-field" style="flex:1"><label for="sm-name">${esc(tx('SMTP_FROMNAME', 'From name'))}</label><input class="x-input" id="sm-name" value="${esc(d.name)}" autocomplete="off"></div></div>
+				<div class="x-row" style="gap:8px;padding-top:10px;border-top:1px solid var(--border)">
+					<button type="button" class="x-btn x-btn-primary" data-sm="save">${ic('save', 'i-sm')}${tx('SAVE')}</button>
+					<input class="x-input" id="sm-to" type="email" style="flex:1" placeholder="${esc(tx('SMTP_TEST_TO', 'Send a test e-mail to...'))}" autocomplete="off">
+					<button type="button" class="x-btn" data-sm="test">${ic('mail', 'i-sm')}${esc(tx('SMTP_TEST', 'Send test'))}</button></div>
+			</div>`;
+		bindEyes(pane);
+		$('#sm-sec', pane).value = d.secure;
+		const msg = $('.x-msg', pane);
+		const val = (id) => $('#' + id, pane).value;
+		$('#sm-sec', pane).addEventListener('change', (e) => { const p = $('#sm-port', pane); if (['587', '465', '25'].includes(p.value)) p.value = e.target.value === 'ssl' ? '465' : e.target.value === 'tls' ? '587' : '25'; });
+		$('[data-sm="save"]', pane).addEventListener('click', async (ev) => {
+			const btn = ev.currentTarget;
+			setBtnBusy(btn, true);
+			try {
+				const r = await api('smtp_save', { body: { host: val('sm-host').trim(), port: val('sm-port'), secure: val('sm-sec'), user: val('sm-user').trim(), pass: val('sm-pass'), from: val('sm-from').trim(), name: val('sm-name').trim() } });
+				$('#sm-pass', pane).value = '';
+				S.boot.canForgot = !!r.ready;
+				uAlert(msg, esc(tx('SMTP_SAVED', 'SMTP settings saved to config.php.')), true);
+			} catch (e) {
+				uAlert(msg, esc(strip(e.message)) + (e.data && e.data.snippet ? `<pre class="x-mono" style="white-space:pre-wrap;margin:8px 0 0;font-size:11px;user-select:all">${esc(e.data.snippet)}</pre>` : ''));
+			}
+			setBtnBusy(btn, false);
+		});
+		$('[data-sm="test"]', pane).addEventListener('click', async (ev) => {
+			const btn = ev.currentTarget;
+			setBtnBusy(btn, true);
+			try { await api('smtp_test', { body: { to: val('sm-to').trim() } }); uAlert(msg, esc(tx('SMTP_TEST_OK', 'Test e-mail sent.')), true); } catch (e) { uAlert(msg, esc(strip(e.message))); }
+			setBtnBusy(btn, false);
+		});
+	}
+
+	/* sign-in page: "Forgot password?" asks for the user name or e-mail; ?reset=TOKEN opens the new password dialog */
+	function showForgot() {
+		const body = h(`<form class="x-col" style="gap:14px" autocomplete="off" novalidate><div class="x-msg"></div>
+			<p style="margin:0;color:var(--muted)">${esc(tx('USR_FORGOT_TEXT', 'Enter your user name or e-mail address. If the account has an e-mail address, we send a reset link.'))}</p>
+			<div class="x-field"><label for="fg-user">${tx('USER')} / ${esc(tx('USR_EMAIL_SHORT', 'E-mail'))}</label><input class="x-input" id="fg-user" name="username" autocomplete="off"></div><button type="submit" hidden></button></form>`);
+		const msg = $('.x-msg', body);
+		const submit = async () => {
+			const btn = $('[data-ok]', m.el);
+			setBtnBusy(btn, true);
+			try { const r = await api('forgot', { body: new FormData(body) }); uAlert(msg, esc(strip(r.message)), true); } catch (e) { uAlert(msg, esc(strip(e.message))); }
+			setBtnBusy(btn, false);
+		};
+		body.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+		const m = modal({ title: tx('USR_FORGOT', 'Forgot password?'), icon: ic('key'), size: 'sm', body,
+			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-ok>${ic('mail', 'i-sm')}${esc(tx('USR_SEND_LINK', 'Send reset link'))}</button>` });
+		$('[data-ok]', m.el).addEventListener('click', submit);
+		setTimeout(() => body.username.focus(), 60);
+	}
+
+	function showResetLink(token) {
+		const body = h(`<form class="x-col" style="gap:14px" autocomplete="off" novalidate><div class="x-msg"></div>
+			<div class="x-field"><label for="rp-new">${tx('NEWPASS')}</label><div class="x-input-group"><input class="x-input" type="password" id="rp-new" name="newpassword" autocomplete="new-password">
+				<button type="button" class="x-btn x-btn-ghost x-btn-sm x-icon-only x-input-btn" data-eye="rp-new" aria-label="Show password">${ic('visibility')}</button></div></div>
+			<div class="x-field"><label for="rp-cf">${tx('CONFIRMPASSWORD')}</label><input class="x-input" type="password" id="rp-cf" name="confirm" autocomplete="new-password"></div><button type="submit" hidden></button></form>`);
+		bindEyes(body);
+		const msg = $('.x-msg', body);
+		let done = false;
+		const submit = async () => {
+			if (done) { m.close(); return; }
+			if (body.newpassword.value !== body.confirm.value) { uAlert(msg, tx('PASSWORDMISMATCH')); return; }
+			const btn = $('[data-ok]', m.el);
+			setBtnBusy(btn, true);
+			try {
+				const r = await api('reset_password', { body: { token, newpassword: body.newpassword.value } });
+				done = true;
+				uAlert(msg, esc(strip(r.message)), true);
+				$$('.x-field', body).forEach((f) => { f.hidden = true; });
+				btn.innerHTML = tx('CLOSE');
+			} catch (e) { uAlert(msg, esc(strip(e.message))); }
+			setBtnBusy(btn, false);
+		};
+		body.addEventListener('submit', (e) => { e.preventDefault(); submit(); });
+		const m = modal({ title: tx('USR_RESET', 'Reset password'), icon: ic('key'), size: 'sm', body,
+			foot: `<button class="x-btn" data-close>${tx('CANCEL')}</button><button class="x-btn x-btn-primary" data-ok>${ic('key', 'i-sm')}${tx('SAVE')}</button>`,
+			onClose: () => { history.replaceState(null, '', location.pathname + location.hash); } });
+		$('[data-ok]', m.el).addEventListener('click', submit);
+	}
+
 
 	// ============================================================== start
 	/* used by pages loaded inside the app (published view, query designer) */

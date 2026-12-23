@@ -42,6 +42,39 @@
 				setTimeout(function () { w.document.close(); w.focus(); w.print(); w.close(); }, 500);
 			});
 		},
+		/* 8.4 sprint 5 / IN-03: the dashboard as a PowerPoint deck (assets/js/db-pptx.js, loaded on first use) */
+		ppt: function () {
+			var c = window.DBPPT_CFG || {}, L = c.labels || {};
+			var btns = document.querySelectorAll('[data-view-ppt]');
+			var busy = function (on) { Array.prototype.forEach.call(btns, function (b) { b.disabled = on; b.classList.toggle('is-busy', on); }); };
+			var note = document.createElement('div');
+			note.className = 'view-ppt-note';
+			note.textContent = L.working || 'Creating the PowerPoint file...';
+			var go = function () {
+				return window.DBPpt.export({
+					base: c.base || '', mode: 'view', title: fileName(), lang: c.lang, rtl: document.documentElement.dir === 'rtl', labels: L,
+					vizora: function (charts) {
+						var fd = new FormData();
+						fd.append('vppt', '1');
+						fd.append('charts', JSON.stringify(charts));
+						return fetch(location.href, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (j) { return (j && j.reports) || []; });
+					}
+				});
+			};
+			var load = function () {
+				if (window.DBPpt) { return Promise.resolve(); }
+				return new Promise(function (ok, fail) {
+					var s = document.createElement('script');
+					s.src = (c.base || '') + 'assets/js/db-pptx.js?v=' + (c.v || '');
+					s.onload = ok; s.onerror = fail;
+					document.head.appendChild(s);
+				});
+			};
+			busy(true);
+			document.body.appendChild(note);
+			load().then(go).catch(function (e) { alert((L.fail || 'The PowerPoint file could not be created.') + (e && e.message ? '\n' + e.message : '')); })
+				.then(function () { busy(false); note.remove(); });
+		},
 		/* light / dark (same setting as the builder) */
 		theme: function () {
 			var dark = document.documentElement.dataset.theme === 'dark';
