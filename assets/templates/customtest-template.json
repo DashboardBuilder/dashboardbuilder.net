@@ -1,0 +1,15 @@
+{
+  "name": "Custom test",
+  "description": "A sample template added as a file.",
+  "icon": "star",
+  "accent": "#c2410c",
+  "theme": { "name": "sunset", "fontColor": "#3b2a20", "backgroundColor": "#ffffff", "chartColors": ["#c2410c", "#ea580c", "#f59e0b", "#84cc16", "#14b8a6", "#0ea5e9", "#6366f1"] },
+  "panels": [
+    { "type": "kpichart", "title": "Total", "col": 0, "width": 4, "top": 0, "height": 150 },
+    { "type": "kpichart", "title": "Average", "col": 4, "width": 4, "top": 0, "height": 150 },
+    { "type": "kpichart", "title": "Largest", "col": 8, "width": 4, "top": 0, "height": 150 },
+    { "type": "area", "title": "Trend by month", "col": 0, "width": 8, "top": 160, "height": 300 },
+    { "type": "donut", "title": "Share by category", "col": 8, "width": 4, "top": 160, "height": 300, "free": "bar" },
+    { "type": "bar", "title": "Top items", "col": 0, "width": 12, "top": 470, "height": 280, "orientation": "h" }
+  ]
+}
