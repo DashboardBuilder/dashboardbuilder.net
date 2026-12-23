@@ -1,0 +1,73 @@
+{
+    "name": "Finance overview",
+    "description": "Revenue, expenses, profit, margin and business units.",
+    "icon": "account_balance",
+    "accent": "#378add",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Revenue",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Expenses",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Net profit",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Profit margin",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "area",
+            "title": "Net profit by month ($K)",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "box",
+            "title": "Monthly expenses by category ($K)",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "line",
+            "title": "Operating margin (%)",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        },
+        {
+            "type": "bar",
+            "title": "Revenue by business unit ($K)",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}

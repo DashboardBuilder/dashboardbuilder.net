@@ -1,0 +1,74 @@
+{
+    "name": "Supply chain",
+    "description": "Shipments, on-time delivery, lead times, carriers and suppliers.",
+    "icon": "local_shipping",
+    "accent": "#e8590c",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Shipments",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "On-time delivery",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Average lead time (days)",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Freight cost",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "line",
+            "title": "Shipments by month",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "charttable",
+            "title": "Carrier scorecard",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "bar",
+            "title": "Top suppliers (units)",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320,
+            "orientation": "h"
+        },
+        {
+            "type": "bar",
+            "title": "Average lead time by region (days)",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}

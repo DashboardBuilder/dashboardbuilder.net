@@ -1,0 +1,74 @@
+{
+    "name": "Operations",
+    "description": "Output, downtime, defects, lines and shifts.",
+    "icon": "precision_manufacturing",
+    "accent": "#7a8c1f",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Output (units)",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Downtime (hours)",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Defects",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Equipment efficiency",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "line",
+            "title": "Output by month (units)",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "heatmap",
+            "title": "Defects by line and shift",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "bar",
+            "title": "Downtime by cause (hours)",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320,
+            "orientation": "h"
+        },
+        {
+            "type": "bar",
+            "title": "Defects by shift",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}

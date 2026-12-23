@@ -1,0 +1,74 @@
+{
+    "name": "Inventory and stock",
+    "description": "Stock value, turnover, categories, warehouses and low stock.",
+    "icon": "inventory_2",
+    "accent": "#e0a030",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Products (SKUs)",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Stock value",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Stock turnover",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Low stock items",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "bar",
+            "title": "Stock by category (units)",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "pareto",
+            "title": "Stock value by category ($K)",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "line",
+            "title": "Stock value by month ($M)",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        },
+        {
+            "type": "bar",
+            "title": "Lowest stock (units)",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320,
+            "orientation": "h"
+        }
+    ]
+}

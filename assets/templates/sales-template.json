@@ -1,0 +1,74 @@
+{
+    "name": "Sales performance",
+    "description": "Revenue, orders, regions, products and top customers.",
+    "icon": "trending_up",
+    "accent": "#5046b8",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Revenue",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Orders",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Average order",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Target attainment",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "line",
+            "title": "Revenue by month ($K)",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "stack",
+            "title": "Revenue by region ($K)",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "bar",
+            "title": "Top customers ($K)",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320,
+            "orientation": "h"
+        },
+        {
+            "type": "bar",
+            "title": "Revenue by product ($K)",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}

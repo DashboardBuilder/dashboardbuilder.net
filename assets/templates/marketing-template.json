@@ -1,0 +1,74 @@
+{
+    "name": "Marketing funnel",
+    "description": "Visitors, leads, conversion, channels and spend.",
+    "icon": "campaign",
+    "accent": "#d4537e",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Visitors",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Leads",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Conversion rate",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Cost per lead",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "line",
+            "title": "Leads by month",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "bubble",
+            "title": "Spend vs leads by channel",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "bar",
+            "title": "Funnel: visitors to customers",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320,
+            "orientation": "h"
+        },
+        {
+            "type": "bar",
+            "title": "Spend by channel ($K)",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}

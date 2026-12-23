@@ -1,0 +1,73 @@
+{
+    "name": "HR and headcount",
+    "description": "Headcount, hiring, attrition, departments and locations.",
+    "icon": "groups",
+    "accent": "#1d9e75",
+    "panels": [
+        {
+            "type": "kpichart",
+            "title": "Headcount",
+            "col": 0,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "New hires",
+            "col": 3,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Attrition rate",
+            "col": 6,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "kpichart",
+            "title": "Average tenure (years)",
+            "col": 9,
+            "width": 3,
+            "top": 0,
+            "height": 150
+        },
+        {
+            "type": "area",
+            "title": "Headcount trend",
+            "col": 0,
+            "width": 8,
+            "top": 160,
+            "height": 320
+        },
+        {
+            "type": "donut",
+            "title": "Employees by location",
+            "col": 8,
+            "width": 4,
+            "top": 160,
+            "height": 320,
+            "free": "bar"
+        },
+        {
+            "type": "bar",
+            "title": "Headcount by department",
+            "col": 0,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        },
+        {
+            "type": "bar",
+            "title": "Hires by quarter",
+            "col": 6,
+            "width": 6,
+            "top": 490,
+            "height": 320
+        }
+    ]
+}
